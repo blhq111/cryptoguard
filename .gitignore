@@ -1,0 +1,20 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.env
+.DS_Store
+*.log
+
+# Runtime state and generated reports are not source artifacts.
+data/*.db
+data/*.db-*
+reports/*.md
+reports/*.json
+!reports/.gitkeep
+
+# Keep the initial packaged snapshot out of version control history noise.
+cryptoguard-mvp.zip
+
+# Local agent workspace state (project notes, caches) is not source code.
+.workbuddy/

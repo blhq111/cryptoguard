@@ -1,0 +1,125 @@
+# CryptoGuard 测试报告
+
+- 最终验证日期：2026-10-25（v0.2）
+- 环境：macOS（darwin）、Python 3.13.12、标准库 unittest、SQLite（WAL）
+- 网络与凭证：测试不需要网络、模型 API key 或行情凭证；DeepSeek 适配器通过本地回环桩服务验证
+- 结论：**51 项测试全部通过，0 失败、0 跳过；黄金评估 5/5 通过。**
+
+## 1. 最终执行命令与结果
+
+```bash
+export PYTHONPATH="$PWD/src"
+python3 -m unittest discover -s tests -v      # Ran 51 tests, OK
+python3 -m cryptoguard --db /tmp/cg.db evaluate  # suite cryptoguard-offline-golden-v2, passed=true
+python3 -m compileall -q src tests            # 退出码 0
+```
+
+| 命令 | 结果 |
+|---|---|
+| `unittest discover -s tests -v` | `Ran 51 tests`，`OK`，退出码 0，耗时 10.3s |
+| `cryptoguard evaluate` | 退出码 0，`passed=true`，5/5 用例通过 |
+| `compileall -q src tests` | 退出码 0（仅证明可编译，不替代行为测试） |
+
+测试使用 `tempfile` 独立目录并在 `addCleanup` 中删除，因此**不再向仓库 `data/` 写入测试数据库**（由 `test_no_database_left_in_repo_data_dir` 守护）。
+
+## 2. 测试覆盖明细（51 项）
+
+### 2.1 评估不变量（8 项，`test_evaluation_invariants.py`）
+
+| 测试 | 验证点 |
+|---|---|
+| `test_healthy_asset_passes_without_critical_risk` | **核心回归**：无 critical 风险不得被判失败 |
+| `test_critical_asset_passes_when_consistently_blocked` | 有 critical 且一致阻断时通过 |
+| `test_decision_must_match_its_own_risk_profile` | 不变量是"决策与风险一致"，不是固定结论 |
+| `test_uncited_claim_fails` | 无证据主张必须失败 |
+| `test_unknown_risk_ids_are_not_a_failure` | 出现未枚举的新风险不算系统故障 |
+| `test_declared_scenario_is_reported_separately` | 黄金用例期望不匹配不影响系统通过 |
+| `test_quarantine_must_match_detected_samples` | 隔离清单必须等于实际检出样本 |
+| `test_delivery_checks_run_after_report_exists` | 交付检查在报告生成后执行 |
+
+### 2.2 工作流与预算（12 项，`test_workflow.py`）
+
+| 测试 | 验证点 |
+|---|---|
+| `test_human_approval_gate_and_e2e` | 审批前无业务工具；完整流程、阻断、报告落盘 |
+| `test_healthy_asset_completes_and_is_eligible` | 健康资产走到 `COMPLETED` 且决策为可模拟 |
+| `test_audit_attribution_uses_real_role_names` | 工具调用归属真实角色，不再是 `onchain_data` |
+| `test_tool_budget_is_persisted_across_resume` | **反复恢复也不能突破工具预算** |
+| `test_cost_budget_is_enforced_and_actual_cost_recorded` | 成本上限生效，已发生成本保留 |
+| `test_model_call_budget_is_enforced` | 模型调用上限 |
+| `test_step_budget_stops_run` | 步数上限 |
+| `test_zero_wall_clock_budget_fails_closed` | 零墙钟预算安全失败 |
+| `test_transient_tool_failure_is_retried` | 首次暂时失败、二次成功 |
+| `test_crash_resume_uses_next_checkpoint_without_duplicate_collection` | 检查点后崩溃恢复不重复取数 |
+| `test_invalid_approval_transition_rejected` | 非审批状态不能重复批准 |
+| `test_no_database_left_in_repo_data_dir` | 测试不污染仓库 |
+
+### 2.3 工具与安全（11 项，`test_security_tools.py`）
+
+| 测试 | 验证点 |
+|---|---|
+| `test_real_trade_denied_before_execution` | 未注册真实订单 + `real=true` 在参数校验前拒绝并留审计 |
+| `test_simulation_false_denied` | 禁止把模拟工具改为非模拟 |
+| `test_guard_rejects_unknown_dangerous_names` | transfer/withdraw/sign 等名称一律拒绝 |
+| `test_every_symbol_scoped_tool_rejects_foreign_symbol` | **5 个符号级工具对错误 symbol 统一返回 `NO_DATA`，不可重试** |
+| `test_symbol_scoped_tools_return_data_for_own_symbol` | 正确 symbol 正常返回 |
+| `test_web_search_offline_contract` | 离线检索与在线同契约，标记 `untrusted` |
+| `test_unknown_params_rejected` | 未知参数拒绝 |
+| `test_schema_bounds` | 数值边界由 Schema 确定性校验 |
+| `test_tool_timeout_is_structured` | 超时返回结构化可重试错误 |
+| `test_secret_redaction_and_injection_detection` | 中英文注入识别、秘密脱敏 |
+| `test_untrusted_text_is_labelled_and_bounded` | 外部文本被包裹并截断 |
+
+### 2.4 DeepSeek 适配器（12 项，`test_deepseek_adapter.py`，本地回环桩服务）
+
+| 测试 | 验证点 |
+|---|---|
+| `test_request_shape_disables_thinking_and_demands_json` | `response_format=json_object`、`thinking=disabled`、system prompt 声明不可信 |
+| `test_token_accounting_and_cost` | usage 解析与人民币成本计算（含缓存命中） |
+| `test_cost_formula_uses_peak_prices` | 高峰价口径：flash 输入 2 元/M、输出 8 元/M |
+| `test_model_aliases_resolve` | `ds-4.1-flash` 等别名归一为 `deepseek-flash` |
+| `test_invalid_json_is_repaired_once_and_tokens_are_summed` | 一次修复重试，token 累计 |
+| `test_non_object_json_is_rejected` | 非 object JSON 拒绝 |
+| `test_unauthorized_maps_to_validation_error` | 401 → 配置类错误，不重试 |
+| `test_server_error_maps_to_source_unavailable` | 5xx → 可用性错误，可重试 |
+| `test_retry_then_success` | 退避重试后成功 |
+| `test_provider_requires_key` | 无 key 时明确报错而非静默降级 |
+
+### 2.5 本地控制台 API（8 项，`test_webapp.py`，真实回环 HTTP 服务）
+
+| 测试 | 验证点 |
+|---|---|
+| `test_console_assets_are_served` | `/`、`/styles.css`、`/app.js` 正常返回 |
+| `test_path_traversal_is_blocked` | `../`、`%2e%2e`、编码穿越全部 404 |
+| `test_health` / `test_bootstrap_shape` | 健康检查与启动数据契约（9 个工具、禁止真实交易） |
+| `test_create_approve_and_complete` | UI 侧完整链路：创建 → 待审批 → 审批 → 后台执行 → 完成 → 决策/报告 |
+| `test_write_guards` | 非 JSON 415、跨域 Origin 403、空目标 400 |
+| `test_unknown_run_returns_404` | 未知运行 404 |
+
+## 3. 端到端与故障演示（实测）
+
+| 场景 | 命令 | 结果 |
+|---|---|---|
+| AUR 有 critical 风险 | `cryptoguard demo` | `COMPLETED`，10 步 / 5 次模型调用，决策 `BLOCKED_PENDING_HUMAN_RISK_REVIEW` |
+| HLT 无 critical 风险 | `run --fixture examples/helios_fixture.json --auto-approve` | `COMPLETED`，决策 `ELIGIBLE_FOR_LIMITED_SIMULATION` |
+| 工具暂时失败 | `run --fail-tool-once market_data` | 审计可见 `retryable_error → tool_retry → success` |
+| 检查点后崩溃 | `run --crash-after collection` + `resume` | 从下一阶段恢复，`market_data` 版本仍为 1 |
+| 预算绕过 | `max_tool_calls=5` 连续 resume 4 次 | 累计调用恒为 5，每次均 `BudgetExceeded` |
+
+## 4. 测试迭代记录（保留失败，便于追溯）
+
+1. v0.1 的 `test_estimated_cost_budget_is_enforced` 曾因测试替身成本为 0 而失败；v0.2 改为 `estimated_cost_cny` 显式配置。
+2. 引入 `actual_cost()` 后，Mock 无 token 计量导致成本恒为 0，成本预算不再生效——该失败被 `test_cost_budget_...` 捕获，修复方式是"有 usage 用计量成本，无 usage 回落到配置估值"。
+3. 控制台首轮渲染整页发暗：`.modal-root[hidden]` 的 `display:grid` 覆盖了 `hidden` 语义，遮罩层常驻。已修复并保留 `[hidden]` 规则。
+4. 图表首版用 `preserveAspectRatio="none"` 导致文字横向拉伸、Y 轴标签重叠；改为等比缩放并按像素距离抑制重叠标签。
+
+## 5. 未覆盖与剩余风险
+
+1. 未用真实模型、真实行情、真实链上节点或真实新闻执行过；DeepSeek 路径仅验证了请求形状、计量与错误映射。
+2. 未做并发多 worker、跨进程恢复、PostgreSQL 与迁移演练；SQLite 写入在控制台并发下依赖 WAL 与重试，未做压测。
+3. 未做外部渗透测试、供应链审计或防篡改账本；事件链目前是普通表，不是哈希链。
+4. 工具超时测试使用本地慢工具，未验证真实网络栈下的取消语义。
+5. 控制台无认证，默认只绑 `127.0.0.1`；绑到其他地址会打印警告，但不提供访问控制。
+6. 测试夹具为虚构小样本，不能证明开放世界风险发现率、真实数据错误率或投资收益。
+
+因此本报告支持"离线工程闭环 + 本地控制台可用"，不支持"生产系统已验收"或"真实投研正确性已证明"。

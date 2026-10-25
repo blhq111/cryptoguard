@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cryptoguard"
+version = "0.2.0"
+description = "Local-first, auditable multi-agent crypto research, risk review and a local supervision console"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+cryptoguard = "cryptoguard.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+cryptoguard = ["web/*.html", "web/*.css", "web/*.js"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
