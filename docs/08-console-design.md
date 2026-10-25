@@ -2,6 +2,18 @@
 
 > 版本：v1（2026-10-25）｜实现：`src/cryptoguard/webapp.py` + `src/cryptoguard/web/`
 > 零第三方依赖：Python 标准库 HTTP 服务 + 原生 HTML/CSS/JS + 手写 SVG 图表，完全离线可用。
+> 实机截图：`docs/screenshots/overview.png`、`run-summary.png`、`risk.png`、`strategy.png`（1440×1000 @2x）。
+
+## 0. 实机效果
+
+| 界面 | 截图 |
+|---|---|
+| 概览：KPI、待处理队列、状态分布、最近运行、工具健康 | `docs/screenshots/overview.png` |
+| Run 工作区：决策横幅、11 阶段流水线、摘要 | `docs/screenshots/run-summary.png` |
+| 风险页：严重度色条、来源标注、事件分流 | `docs/screenshots/risk.png` |
+| 策略页：净值曲线、情景与仓位上限 | `docs/screenshots/strategy.png` |
+
+演示数据库包含 5 种状态（3 完成 / 1 待审批 / 1 失败）与一次工具瞬时失败重试，可用 `python3 -m cryptoguard serve --open` 复现。
 
 ## 1. 调研结论
 
