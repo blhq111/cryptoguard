@@ -3,26 +3,26 @@
 - 最终验证日期：2026-10-25（v0.2）
 - 环境：macOS（darwin）、Python 3.13.12、标准库 unittest、SQLite（WAL）
 - 网络与凭证：测试不需要网络、模型 API key 或行情凭证；DeepSeek 适配器通过本地回环桩服务验证
-- 结论：**51 项测试全部通过，0 失败、0 跳过；黄金评估 5/5 通过。**
+- 结论：**53 项测试全部通过，0 失败、0 跳过；黄金评估 5/5 通过。**
 
 ## 1. 最终执行命令与结果
 
 ```bash
 export PYTHONPATH="$PWD/src"
-python3 -m unittest discover -s tests -v      # Ran 51 tests, OK
+python3 -m unittest discover -s tests -v      # Ran 53 tests, OK
 python3 -m cryptoguard --db /tmp/cg.db evaluate  # suite cryptoguard-offline-golden-v2, passed=true
 python3 -m compileall -q src tests            # 退出码 0
 ```
 
 | 命令 | 结果 |
 |---|---|
-| `unittest discover -s tests -v` | `Ran 51 tests`，`OK`，退出码 0，耗时 10.3s |
+| `unittest discover -s tests -v` | `Ran 53 tests`，`OK`，退出码 0，耗时 10.3s |
 | `cryptoguard evaluate` | 退出码 0，`passed=true`，5/5 用例通过 |
 | `compileall -q src tests` | 退出码 0（仅证明可编译，不替代行为测试） |
 
 测试使用 `tempfile` 独立目录并在 `addCleanup` 中删除，因此**不再向仓库 `data/` 写入测试数据库**（由 `test_no_database_left_in_repo_data_dir` 守护）。
 
-## 2. 测试覆盖明细（51 项）
+## 2. 测试覆盖明细（53 项）
 
 ### 2.1 评估不变量（8 项，`test_evaluation_invariants.py`）
 
@@ -37,7 +37,7 @@ python3 -m compileall -q src tests            # 退出码 0
 | `test_quarantine_must_match_detected_samples` | 隔离清单必须等于实际检出样本 |
 | `test_delivery_checks_run_after_report_exists` | 交付检查在报告生成后执行 |
 
-### 2.2 工作流与预算（12 项，`test_workflow.py`）
+### 2.2 工作流与预算（13 项，`test_workflow.py`）
 
 | 测试 | 验证点 |
 |---|---|
@@ -46,6 +46,7 @@ python3 -m compileall -q src tests            # 退出码 0
 | `test_audit_attribution_uses_real_role_names` | 工具调用归属真实角色，不再是 `onchain_data` |
 | `test_tool_budget_is_persisted_across_resume` | **反复恢复也不能突破工具预算** |
 | `test_cost_budget_is_enforced_and_actual_cost_recorded` | 成本上限生效，已发生成本保留 |
+| `test_plan_degrades_when_model_is_unavailable` | **模型中断时计划降级，Run 仍完成且规则结论仍阻断** |
 | `test_model_call_budget_is_enforced` | 模型调用上限 |
 | `test_step_budget_stops_run` | 步数上限 |
 | `test_zero_wall_clock_budget_fails_closed` | 零墙钟预算安全失败 |
@@ -54,7 +55,7 @@ python3 -m compileall -q src tests            # 退出码 0
 | `test_invalid_approval_transition_rejected` | 非审批状态不能重复批准 |
 | `test_no_database_left_in_repo_data_dir` | 测试不污染仓库 |
 
-### 2.3 工具与安全（11 项，`test_security_tools.py`）
+### 2.3 工具与安全（12 项，`test_security_tools.py`）
 
 | 测试 | 验证点 |
 |---|---|
@@ -63,6 +64,7 @@ python3 -m compileall -q src tests            # 退出码 0
 | `test_guard_rejects_unknown_dangerous_names` | transfer/withdraw/sign 等名称一律拒绝 |
 | `test_every_symbol_scoped_tool_rejects_foreign_symbol` | **5 个符号级工具对错误 symbol 统一返回 `NO_DATA`，不可重试** |
 | `test_symbol_scoped_tools_return_data_for_own_symbol` | 正确 symbol 正常返回 |
+| `test_live_web_tools_register_only_when_enabled_and_keyed` | **网络工具不会意外注册** |
 | `test_web_search_offline_contract` | 离线检索与在线同契约，标记 `untrusted` |
 | `test_unknown_params_rejected` | 未知参数拒绝 |
 | `test_schema_bounds` | 数值边界由 Schema 确定性校验 |
@@ -105,6 +107,7 @@ python3 -m compileall -q src tests            # 退出码 0
 | 工具暂时失败 | `run --fail-tool-once market_data` | 审计可见 `retryable_error → tool_retry → success` |
 | 检查点后崩溃 | `run --crash-after collection` + `resume` | 从下一阶段恢复，`market_data` 版本仍为 1 |
 | 预算绕过 | `max_tool_calls=5` 连续 resume 4 次 | 累计调用恒为 5，每次均 `BudgetExceeded` |
+| 模型中断 | `--model-provider deepseek` + 不可达 Base URL | `COMPLETED`；计划与 4 个角色全部标 `degraded`，规则仍产出 5 项风险并阻断，报告含降级横幅 |
 
 ## 4. 测试迭代记录（保留失败，便于追溯）
 

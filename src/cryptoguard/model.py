@@ -85,11 +85,19 @@ class MockModel:
         if role == "orchestrator":
             data = {"objective": payload.get("goal", ""), "steps": ["collect", "due_diligence", "risk_review", "strategy", "red_team", "evaluation", "report"], "requires_human_approval": True}
         elif role == "due_diligence":
-            data = {"summary": f"{symbol} fixture analysis: product, governance, token value capture and adoption require independent verification.", "confidence": "medium", "assumptions": ["Fixture documents are internally consistent; no real-world verification was performed."]}
+            data = {
+                "summary": f"{symbol} 夹具分析：产品、治理、代币价值捕获与采用情况都需要独立核验；当前结论仅基于单一虚构夹具。",
+                "confidence": "medium",
+                "assumptions": ["假设夹具内部字段自洽；未做任何真实世界核验。"],
+            }
         elif role == "strategy":
-            data = {"hypothesis": f"If {symbol} adoption grows while incentives decline, value capture may improve.", "falsifier": "No sustained revenue improvement after incentives fall, or liquidity deteriorates below the stated threshold.", "confidence": "low"}
+            data = {
+                "hypothesis": f"若 {symbol} 的采用度在激励退坡后仍能增长，价值捕获可能改善。",
+                "falsifier": "激励下降后协议收入未持续改善，或流动性跌破设定阈值。",
+                "confidence": "low",
+            }
         else:
-            data = {"text": "Deterministic mock output", "confidence": "low"}
+            data = {"text": "确定性 Mock 输出", "confidence": "low"}
         return ModelReply(data=data, provider="mock", model="mock", degraded=False, note="mock")
 
     def complete_text(self, role: str, instruction: str, payload: dict[str, Any]) -> str:

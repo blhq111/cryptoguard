@@ -99,6 +99,19 @@ class SecurityAndToolTests(unittest.TestCase):
         self.assertTrue(result.data["data"])
         self.assertIn("untrusted", result.data)
 
+    def test_live_web_tools_register_only_when_enabled_and_keyed(self):
+        """Live network tools must never appear by accident."""
+        from unittest import mock
+
+        offline = self.orchestrator._gateway(RunConfig(goal="x", fixture_path=FIXTURE))
+        self.assertEqual(offline.tools["web_search"].spec.mode, "mock")
+        self.assertFalse(offline.tools["web_search"].spec.network)
+
+        with mock.patch.dict("os.environ", {"DEEPSEEK_API_KEY": "fake"}, clear=False):
+            live = self.orchestrator._gateway(RunConfig(goal="x", fixture_path=FIXTURE, enable_live_data=True))
+            self.assertEqual(live.tools["web_search"].spec.mode, "live")
+            self.assertTrue(live.tools["web_search"].spec.network)
+
     # ------------------------------------------------------------- redaction
     def test_secret_redaction_and_injection_detection(self):
         self.assertIn("[REDACTED]", redact("api_key=not-a-real-secret"))

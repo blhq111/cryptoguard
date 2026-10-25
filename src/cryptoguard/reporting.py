@@ -23,6 +23,7 @@ def render_report(run_id: str, goal: str, artifacts: dict[str, Any]) -> str:
     symbol = market["symbol"]
     modes = data.get("quality", {}).get("modes", ["mock"])
     degraded = [name for name, flag in {
+        "规划": artifacts.get("plan", {}).get("degraded"),
         "尽调": diligence.get("degraded"),
         "风险审查": risks.get("degraded"),
         "策略": strategy.get("hypothesis", {}).get("degraded"),

@@ -10,7 +10,7 @@ from typing import Any
 from .agents import DataAgent, DueDiligenceAgent, RedTeamAgent, RiskSecurityAgent, StrategyAgent
 from .errors import BudgetExceeded, InvalidTransition, ValidationError
 from .evaluation import evaluate_workflow
-from .model import ModelProvider, actual_cost, model_from_env
+from .model import ModelProvider, ModelReply, actual_cost, model_from_env
 from .models import Budget, RunConfig, RunState
 from .reporting import render_report, write_reports
 from .security import contains_injection
@@ -82,12 +82,12 @@ class Orchestrator:
         gateway = self._gateway(config)
         try:
             self._check_model_budget(run_id, model)
-            reply = model.complete_json("orchestrator", "Plan a bounded research workflow", {"goal": config.goal, "tools": gateway.manifest()})
+            planned, reply = self._plan(run_id, config, model, gateway)
             self.repo.record_model(run_id, run_id, "orchestrator", reply.provider, actual_cost(reply, model), reply.prompt_tokens, reply.completion_tokens, reply.model, reply.degraded, reply.latency_ms)
             symbol = config.symbol or fixture_symbol(config.fixture_path)
             self.repo.save_context(run_id, RunState.CREATED, {"symbol": symbol}, increment_step=False)
             plan = {
-                **reply.data,
+                **planned,
                 "symbol": symbol,
                 "security_policy": {
                     "real_trading": False,
@@ -106,6 +106,29 @@ class Orchestrator:
         if config.auto_approve:
             self.approve(run_id, actor="explicit_cli_auto_approve")
         return run_id
+
+    def _plan(self, run_id: str, config: RunConfig, model: ModelProvider, gateway: ToolGateway) -> tuple[dict[str, Any], Any]:
+        """Planning must survive a model outage.
+
+        Budget violations still fail closed (that is a policy decision), but a
+        provider error degrades to a deterministic plan that is explicitly marked
+        as degraded, so the research can continue on rule-based conclusions.
+        """
+        try:
+            reply = model.complete_json("orchestrator", "Plan a bounded research workflow", {"goal": config.goal, "tools": gateway.manifest()})
+            return dict(reply.data or {}), reply
+        except BudgetExceeded:
+            raise
+        except Exception as exc:
+            self.repo.event(run_id, run_id, "model_degraded", "orchestrator", {"error_type": type(exc).__name__, "error": str(exc)[:400]})
+            fallback = {
+                "objective": config.goal,
+                "steps": ["collect", "due_diligence", "risk_review", "strategy", "red_team", "evaluation", "report"],
+                "requires_human_approval": True,
+                "degraded": True,
+                "degrade_reason": str(exc)[:300],
+            }
+            return fallback, ModelReply(data=fallback, provider=getattr(model, "name", "unknown"), model=getattr(model, "model_name", ""), degraded=True, note=str(exc)[:300])
 
     def approve(self, run_id: str, actor: str = "human_cli", reason: str = "已批准研究计划；未授权任何真实资产操作") -> None:
         run = self.repo.get_run(run_id)
@@ -151,9 +174,9 @@ class Orchestrator:
             current = self.repo.get_run(run_id)
             try:
                 if time.monotonic() - self.started_at > self.timeout_seconds:
-                    raise BudgetExceeded("Wall-clock timeout exceeded")
+                    raise BudgetExceeded("Wall-clock timeout exceeded（超过墙钟预算）")
                 if current["steps"] >= config.budget.max_steps:
-                    raise BudgetExceeded("Maximum workflow steps exceeded")
+                    raise BudgetExceeded("Maximum workflow steps exceeded（超过最大步数）")
                 if state == RunState.COLLECTING:
                     context["symbol"] = symbol
                     data = agents["data"].run(run_id, symbol, config.goal)
@@ -237,10 +260,10 @@ class Orchestrator:
         run = self.repo.get_run(run_id)
         budget = run["config"]["budget"]
         if run["model_calls"] + 1 > budget["max_model_calls"]:
-            raise BudgetExceeded(f"Model call budget exceeded: {budget['max_model_calls']}")
+            raise BudgetExceeded(f"Model call budget exceeded（模型调用预算已用尽）: {budget['max_model_calls']}")
         estimate = getattr(model, "estimated_cost_cny", 0.0)
         if run["cost_cny"] + estimate > budget["max_cost_cny"]:
-            raise BudgetExceeded(f"Estimated model cost budget exceeded: {budget['max_cost_cny']} CNY")
+            raise BudgetExceeded(f"Estimated model cost budget exceeded（成本预算已用尽）: {budget['max_cost_cny']} CNY")
 
     @staticmethod
     def _config(raw: dict[str, Any]) -> RunConfig:

@@ -56,12 +56,12 @@ class AgentBase:
         run = self.repository.get_run(run_id)
         budget = run["config"]["budget"]
         if run["model_calls"] + 1 > budget["max_model_calls"]:
-            raise BudgetExceeded(f"Model call budget exceeded: {budget['max_model_calls']}")
+            raise BudgetExceeded(f"Model call budget exceeded（模型调用预算已用尽）: {budget['max_model_calls']}")
         if run["cost_cny"] + getattr(self.model, "estimated_cost_cny", 0.0) > budget["max_cost_cny"]:
-            raise BudgetExceeded(f"Estimated model cost budget exceeded: {budget['max_cost_cny']} CNY")
+            raise BudgetExceeded(f"Estimated model cost budget exceeded（成本预算已用尽）: {budget['max_cost_cny']} CNY")
         used_tokens = run.get("prompt_tokens", 0) + run.get("completion_tokens", 0)
         if used_tokens >= budget.get("max_total_tokens", 400_000):
-            raise BudgetExceeded(f"Token budget exceeded: {budget.get('max_total_tokens')}")
+            raise BudgetExceeded(f"Token budget exceeded（token 预算已用尽）: {budget.get('max_total_tokens')}")
 
     def complete(self, run_id: str, instruction: str, payload: dict[str, Any], schema_hint: str | None = None) -> tuple[dict[str, Any], ModelReply]:
         """Ask the model, but never let a provider failure crash a research run.
@@ -76,8 +76,13 @@ class AgentBase:
             raise
         except Exception as exc:  # provider/validation failure -> explicit degradation
             self.repository.event(run_id, run_id, "model_degraded", self.name, {"error_type": type(exc).__name__, "error": str(exc)[:400]})
-            self.repository.record_model(run_id, run_id, self.name, getattr(self.model, "name", "unknown"), 0.0, 0, 0, getattr(self.model, "model_name", ""), degraded=True)
-            return {}, ModelReply(data={}, provider=getattr(self.model, "name", "unknown"), model=getattr(self.model, "model_name", ""), degraded=True, note=str(exc)[:400])
+            reply = ModelReply(data={}, provider=getattr(self.model, "name", "unknown"), model=getattr(self.model, "model_name", ""), degraded=True, note=str(exc)[:400])
+            # A failed call may still be billed upstream, so keep the conservative estimate.
+            self.repository.record_model(
+                run_id, run_id, self.name, reply.provider, actual_cost(reply, self.model),
+                0, 0, reply.model, True,
+            )
+            return {}, reply
         self.repository.record_model(
             run_id, run_id, self.name, reply.provider, actual_cost(reply, self.model),
             reply.prompt_tokens, reply.completion_tokens, reply.model, reply.degraded, reply.latency_ms,
@@ -117,7 +122,7 @@ class DataAgent(AgentBase):
             run_id,
             "web_search",
             {
-                "query": f"{project['name']} {symbol} tokenomics unlock audit risk".strip(),
+                "query": f"{project['name']} {symbol} 代币经济学 解锁 审计 风险".strip(),
                 "count": 6,
                 "ori_question": (goal or f"Assess {project['name']}")[:128],
             },
@@ -348,8 +353,8 @@ class StrategyAgent(AgentBase):
         backtest = self.tool(run_id, "backtest", {"window": 3, "initial_cash": 10000, "fee_bps": 10, "slippage_bps": 20})
         blocked = bool(risks["human_escalation_required"])
         hypothesis = {
-            "hypothesis": view.get("hypothesis") or f"If {symbol} adoption grows while incentives decline, value capture may improve.",
-            "falsifier": view.get("falsifier") or "No sustained revenue improvement after incentives fall, or liquidity deteriorates below the stated threshold.",
+            "hypothesis": view.get("hypothesis") or f"若 {symbol} 的采用度在激励退坡后仍能增长，价值捕获可能改善。",
+            "falsifier": view.get("falsifier") or "激励下降后协议收入未持续改善，或流动性跌破设定阈值。",
             "confidence": view.get("confidence") if view.get("confidence") in CONFIDENCES else "low",
             "degraded": reply.degraded,
         }

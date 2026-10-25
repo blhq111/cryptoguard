@@ -88,6 +88,7 @@ def _stage_status(state: str) -> list[dict[str, str]]:
 
 def _degradations(artifacts: dict[str, Any]) -> list[str]:
     checks = {
+        "规划": artifacts.get("plan", {}).get("degraded"),
         "项目尽调": artifacts.get("due_diligence", {}).get("degraded"),
         "独立风险审查": artifacts.get("risk_review", {}).get("degraded"),
         "策略": (artifacts.get("strategy", {}).get("hypothesis", {}) or {}).get("degraded"),

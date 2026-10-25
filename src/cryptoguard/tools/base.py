@@ -109,7 +109,7 @@ class ToolGateway:
         started = time.perf_counter()
         count = self._next_call_number(run_id)
         if count > self.max_calls_per_run:
-            raise BudgetExceeded(f"Tool call budget exceeded: {self.max_calls_per_run}")
+            raise BudgetExceeded(f"Tool call budget exceeded（工具调用预算已用尽）: {self.max_calls_per_run}")
         try:
             assert_no_real_asset_action(name, params)
             if name not in self.tools:

@@ -128,6 +128,28 @@ class WorkflowTests(unittest.TestCase):
             self.orchestrator.resume(run_id)
         self.assertEqual(self.repo.get_run(run_id)["state"], RunState.FAILED.value)
 
+    def test_plan_degrades_when_model_is_unavailable(self):
+        """A model outage must not kill the run: the plan degrades, rules still conclude."""
+        from cryptoguard.errors import SourceUnavailable
+
+        class OfflineModel(MockModel):
+            def complete_json(self, role, instruction, payload, schema_hint=None):
+                raise SourceUnavailable("provider offline")
+
+        model = OfflineModel(estimated_cost_cny=0.02)
+        orchestrator = Orchestrator(self.repo, model)
+        run_id = orchestrator.create(self.config(auto_approve=True, budget=Budget(max_cost_cny=1.0)))
+        result = orchestrator.resume(run_id)
+        self.assertEqual(result["state"], RunState.COMPLETED.value)
+        artifacts = self.repo.artifacts(run_id)
+        self.assertTrue(artifacts["plan"]["degraded"])
+        self.assertTrue(artifacts["due_diligence"]["degraded"])
+        self.assertTrue(artifacts["risk_review"]["degraded"])
+        self.assertTrue(artifacts["evaluation"]["passed"])
+        # Rule engine still produces the critical risk, so the decision is still blocked.
+        self.assertEqual(artifacts["strategy"]["paper_decision"]["status"], "BLOCKED_PENDING_HUMAN_RISK_REVIEW")
+        self.assertIn("降级提示", artifacts["final_report"]["markdown"])
+
     def test_no_database_left_in_repo_data_dir(self):
         data_dir = ROOT / "data"
         before = set(data_dir.glob("test_*.db")) if data_dir.exists() else set()

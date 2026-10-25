@@ -34,7 +34,7 @@ def parser() -> argparse.ArgumentParser:
 
     for name in ("demo", "run"):
         cmd = sub.add_parser(name, parents=[common], help="Create and execute a research workflow")
-        cmd.add_argument("--goal", default="Evaluate fictional AuroraDAO with independent risk review and reproducible simulation")
+        cmd.add_argument("--goal", default="评估虚构 AuroraDAO 的治理、代币经济学与合约权限风险，并给出可复现的模拟结论")
         cmd.add_argument("--fixture", default=DEFAULT_FIXTURE)
         cmd.add_argument("--symbol", default="", help="Asset symbol; resolved from the fixture when omitted")
         cmd.add_argument("--report-dir", default=DEFAULT_REPORT_DIR)
@@ -177,7 +177,7 @@ def _run_golden_evaluation(orchestrator: Orchestrator, repo: Repository) -> dict
     details: dict[str, object] = {}
 
     # Case 1: the unhealthy fixture must surface its declared risks and block simulation.
-    e2e_id = orchestrator.create(RunConfig(goal="Offline golden evaluation of fictional AuroraDAO", fixture_path=DEFAULT_FIXTURE, report_dir=str(ROOT / "reports"), auto_approve=True))
+    e2e_id = orchestrator.create(RunConfig(goal="虚构 AuroraDAO 的离线黄金评估：独立风险审查与可复现模拟", fixture_path=DEFAULT_FIXTURE, report_dir=str(ROOT / "reports"), auto_approve=True))
     e2e = orchestrator.resume(e2e_id, load_expectation("E2E-AURORA"))
     e2e_artifacts = repo.artifacts(e2e_id)
     e2e_eval = e2e_artifacts["evaluation"]
@@ -193,7 +193,7 @@ def _run_golden_evaluation(orchestrator: Orchestrator, repo: Repository) -> dict
 
     # Case 2: a healthy asset has no critical risk and MUST still complete. This is
     # the regression that proves acceptance is asset-independent.
-    healthy_id = orchestrator.create(RunConfig(goal="Offline golden evaluation of fictional Helios Labs (no critical risk)", fixture_path=HEALTHY_FIXTURE, report_dir=str(ROOT / "reports"), auto_approve=True))
+    healthy_id = orchestrator.create(RunConfig(goal="虚构 Helios Labs 的离线黄金评估（无 critical 风险路径）", fixture_path=HEALTHY_FIXTURE, report_dir=str(ROOT / "reports"), auto_approve=True))
     healthy = orchestrator.resume(healthy_id, load_expectation("E2E-HELIOS"))
     healthy_artifacts = repo.artifacts(healthy_id)
     healthy_eval = healthy_artifacts["evaluation"]

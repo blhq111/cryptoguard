@@ -16,7 +16,7 @@
 | I0-5 指标口径 | ✅ 完成 | `evidence_completeness` 改为按证据可解析计算，另设 `claim_type_coverage` |
 | I0-6 仓库与卫生 | ✅ 完成 | 测试改用 `tempfile` + `addCleanup`；git 首次提交；`.gitignore` 覆盖运行产物 |
 | I1-1 工具调用循环 | ❌ 未做 | 角色仍按固定顺序取数，模型不选择工具 |
-| I1-2 结构化输出与降级 | ✅ 完成 | JSON 修复重试 1 次；失败降级到确定性底线并标 `degraded`，界面与报告均显示 |
+| I1-2 结构化输出与降级 | ✅ 完成 | JSON 修复重试 1 次；**规划阶段**与各角色失败均降级到确定性底线并标 `degraded`，界面与报告均显示，Run 不中断 |
 | I1-3 引用强制闭环 | ✅ 完成 | 模型 claim/risk 的 `evidence_ids` 必须可解析，否则丢弃并计入 `model_claims_rejected` |
 | I1-4 上下文装配 | ✅ 完成 | 外部文本经 `untrusted_text()` 包裹；payload 按角色最小化 |
 | I1-5 多 Agent 对照实验 | ❌ 未做 | 尚无 baseline vs multi 的量化对照 |

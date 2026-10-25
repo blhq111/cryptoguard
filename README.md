@@ -79,7 +79,7 @@ python3 -m cryptoguard show <run_id>        # 状态 + 产物清单
 python3 -m cryptoguard replay <run_id>      # 事件、工具调用、审批
 python3 -m cryptoguard tools                # 工具清单（模式/只读/模拟/网络）
 python3 -m cryptoguard evaluate             # 黄金套件 v2：5 个用例
-python3 -m unittest discover -s tests -v    # 51 项测试
+python3 -m unittest discover -s tests -v    # 53 项测试
 ```
 
 ## 代码导览
@@ -100,7 +100,7 @@ python3 -m unittest discover -s tests -v    # 51 项测试
 | `src/cryptoguard/webapp.py` | 本地 HTTP 服务：只读视图 + 研究生命周期写接口 |
 | `src/cryptoguard/web/` | 前端（原生 HTML/CSS/JS + 手写 SVG，无 CDN） |
 | `examples/` | 虚构夹具（aurora 有 critical 风险、helios 无）与黄金用例 |
-| `tests/` | 51 项：不变量、预算、恢复、安全、DeepSeek 适配器、控制台 API |
+| `tests/` | 53 项：不变量、预算、恢复、安全、DeepSeek 适配器、控制台 API |
 
 完整调用链：
 
