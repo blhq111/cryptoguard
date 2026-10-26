@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -123,6 +124,110 @@ class ConsoleTests(unittest.TestCase):
     def test_unknown_run_returns_404(self):
         status, _ = self.get("/api/runs/run_doesnotexist")
         self.assertEqual(status, 404)
+
+    # ------------------------------------------------------- chat / RAG / RSI
+    def test_library_ingest_search_and_delete(self):
+        status, created = self.post("/api/library/text", {
+            "title": "AUR 风险备忘",
+            "text": "AUR 前十大持有人合计 68%，下一次解锁占流通量 12%，年度激励高于协议收入。",
+            "tags": ["AUR"],
+        })
+        self.assertEqual(status, 201, created)
+        doc_id = created["document"]["doc_id"]
+
+        payload = json.loads(self.get("/api/library")[1])
+        self.assertEqual(payload["stats"]["documents"], 1)
+        self.assertEqual(payload["documents"][0]["doc_id"], doc_id)
+
+        status, search = self.get("/api/library/search?q=" + urllib.parse.quote("前十大持有人") + "&k=3")
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(search)["results"])
+
+        status, empty = self.get("/api/library/search?q=" + urllib.parse.quote("创始人学历"))
+        self.assertEqual(json.loads(empty)["results"], [], "unrelated query must not fabricate a hit")
+
+        request = urllib.request.Request(self.url("/api/library/" + doc_id), method="DELETE")
+        with OPENER.open(request, timeout=10) as response:
+            self.assertEqual(response.status, 200)
+        self.assertEqual(json.loads(self.get("/api/library")[1])["stats"]["documents"], 0)
+
+    def test_seed_endpoint_loads_examples(self):
+        status, body = self.post("/api/library/seed", {})
+        self.assertEqual(status, 200, body)
+        self.assertGreaterEqual(body["documents"], 4)
+
+    def test_chat_session_roundtrip(self):
+        self.post("/api/library/seed", {})
+        status, created = self.post("/api/chat/sessions", {"title": "测试会话"})
+        self.assertEqual(status, 201)
+        session_id = created["session"]["session_id"]
+
+        status, answer = self.post(f"/api/chat/sessions/{session_id}/messages", {"text": "AUR 下一次解锁占流通量多少"})
+        self.assertEqual(status, 200, answer)
+        self.assertIn(answer["mode"], ("extractive", "llm", "refusal"))
+        self.assertTrue(answer["message"]["citations"] or answer["mode"] == "refusal")
+
+        history = json.loads(self.get(f"/api/chat/sessions/{session_id}")[1])
+        self.assertEqual(len(history["messages"]), 2)
+
+        message_id = answer["message"]["message_id"]
+        status, feedback = self.post(f"/api/chat/messages/{message_id}/feedback", {"signal": "up"})
+        self.assertEqual(status, 200)
+        self.assertTrue(feedback["ok"])
+
+        sessions = json.loads(self.get("/api/chat/sessions")[1])
+        self.assertEqual(sessions["sessions"][0]["session_id"], session_id)
+        self.assertEqual(sessions["mode"], "extractive")
+
+        request = urllib.request.Request(self.url(f"/api/chat/sessions/{session_id}"), method="DELETE")
+        with OPENER.open(request, timeout=10) as response:
+            self.assertEqual(response.status, 200)
+        self.assertEqual(json.loads(self.get("/api/chat/sessions")[1])["sessions"], [])
+
+    def test_chat_rejects_empty_question(self):
+        _, created = self.post("/api/chat/sessions", {})
+        session_id = created["session"]["session_id"]
+        status, payload = self.post(f"/api/chat/sessions/{session_id}/messages", {"text": "  "})
+        self.assertEqual(status, 400)
+        self.assertIn("不能为空", payload["error"])
+
+    def test_memory_endpoints(self):
+        status, created = self.post("/api/memory", {"text": "我更关注解锁风险", "kind": "preference"})
+        self.assertEqual(status, 201)
+        memory_id = created["item"]["memory_id"]
+        self.assertEqual(created["item"]["status"], "confirmed")
+
+        listing = json.loads(self.get("/api/memory")[1])
+        self.assertEqual(listing["stats"]["total"], 1)
+
+        status, _ = self.post(f"/api/memory/{memory_id}/archive", {})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(self.get("/api/memory")[1])["items"][0]["status"], "archived")
+
+        request = urllib.request.Request(self.url("/api/memory/" + memory_id), method="DELETE")
+        with OPENER.open(request, timeout=10) as response:
+            self.assertEqual(response.status, 200)
+        self.assertEqual(json.loads(self.get("/api/memory")[1])["stats"]["total"], 0)
+
+    def test_rsi_status_generation_and_revert(self):
+        self.post("/api/library/seed", {})
+        status, status_body = self.get("/api/rsi")
+        self.assertEqual(status, 200)
+        initial = json.loads(status_body)
+        self.assertEqual(initial["meta"]["generation"], 0)
+        self.assertTrue(initial["can_run"])
+        baseline = initial["current_metrics"]["composite"]
+
+        status, result = self.post("/api/rsi/generation", {"candidates": 6})
+        self.assertEqual(status, 200, result)
+        self.assertIn(result["decision"], ("promoted", "rejected"))
+        after = json.loads(self.get("/api/rsi")[1])
+        self.assertEqual(after["meta"]["generation"], 1)
+        if result["decision"] == "promoted":
+            self.assertGreaterEqual(after["current_metrics"]["composite"], baseline)
+            status, reverted = self.post("/api/rsi/revert", {"experiment_id": result["experiment_id"]})
+            self.assertEqual(status, 200, reverted)
+            self.assertEqual(json.loads(self.get("/api/rsi")[1])["meta"]["generation"], 0)
 
 
 if __name__ == "__main__":

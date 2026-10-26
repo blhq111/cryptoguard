@@ -299,6 +299,17 @@ class MockWebFetchTool(FixtureTool):
         raise NoDataError(f"No fixture document at {url}")
 
 
+def deepseek_fetch(url: str, timeout: float = 25.0) -> dict[str, Any]:
+    """Public helper for one-off fetches (used by knowledge-base ingestion)."""
+    if not url.startswith(("http://", "https://")):
+        raise ValidationError("url must be an absolute http(s) URL")
+    payload = _post_json(FETCH_PATH, {"url": url}, timeout=timeout, limiter=_FETCH_LIMITER)
+    content = str(payload.get("content", ""))
+    if not content.strip():
+        raise NoDataError(f"No extractable content at {url}")
+    return {"title": str(payload.get("title", "")), "content": content[:24_000], "url": url, "mode": "live"}
+
+
 def _iso(epoch: float) -> str:
     from datetime import datetime, timezone
 

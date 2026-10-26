@@ -3,26 +3,26 @@
 - 最终验证日期：2026-10-25（v0.2）
 - 环境：macOS（darwin）、Python 3.13.12、标准库 unittest、SQLite（WAL）
 - 网络与凭证：测试不需要网络、模型 API key 或行情凭证；DeepSeek 适配器通过本地回环桩服务验证
-- 结论：**53 项测试全部通过，0 失败、0 跳过；黄金评估 5/5 通过。**
+- 结论：**102 项测试全部通过，0 失败、0 跳过；黄金评估 5/5 通过。**
 
 ## 1. 最终执行命令与结果
 
 ```bash
 export PYTHONPATH="$PWD/src"
-python3 -m unittest discover -s tests -v      # Ran 53 tests, OK
+python3 -m unittest discover -s tests -v      # Ran 102 tests, OK
 python3 -m cryptoguard --db /tmp/cg.db evaluate  # suite cryptoguard-offline-golden-v2, passed=true
 python3 -m compileall -q src tests            # 退出码 0
 ```
 
 | 命令 | 结果 |
 |---|---|
-| `unittest discover -s tests -v` | `Ran 53 tests`，`OK`，退出码 0，耗时 10.3s |
+| `unittest discover -s tests -v` | `Ran 102 tests`，`OK`，退出码 0，耗时 14.2s |
 | `cryptoguard evaluate` | 退出码 0，`passed=true`，5/5 用例通过 |
 | `compileall -q src tests` | 退出码 0（仅证明可编译，不替代行为测试） |
 
 测试使用 `tempfile` 独立目录并在 `addCleanup` 中删除，因此**不再向仓库 `data/` 写入测试数据库**（由 `test_no_database_left_in_repo_data_dir` 守护）。
 
-## 2. 测试覆盖明细（53 项）
+## 2. 测试覆盖明细（102 项）
 
 ### 2.1 评估不变量（8 项，`test_evaluation_invariants.py`）
 
@@ -97,6 +97,17 @@ python3 -m compileall -q src tests            # 退出码 0
 | `test_create_approve_and_complete` | UI 侧完整链路：创建 → 待审批 → 审批 → 后台执行 → 完成 → 决策/报告 |
 | `test_write_guards` | 非 JSON 415、跨域 Origin 403、空目标 400 |
 | `test_unknown_run_returns_404` | 未知运行 404 |
+
+### 2.6 知识库 / 问答 / RSI（49 项，v0.3 新增）
+
+| 文件 | 数量 | 覆盖点 |
+|---|---|---|
+| `test_kb.py` | 17 | 中文 bigram 分词、停用词、切块边界与重叠、内容哈希、重复入库、索引重建、**覆盖率门槛使拒答成为可能**、**相对阈值单独存在时永远无法拒答**（回归守卫）、资产加权翻转排序、删除后立即退出索引 |
+| `test_chat.py` | 13 | 检索摘要模式带引用、无依据拒答、合法引用保留、非法引用丢弃并标记 `ungrounded`、模型自承证据不足、记忆只作背景（payload 校验）、显式记忆写入、记忆召回、抽取记忆需模型、抽取项为 `inferred`、反馈持久化、会话历史与删除、空问题拒绝 |
+| `test_rsi.py` | 13 | 状态结构、指标有界、安全内核拒越界、单代采纳真实改进、噪声级变动被门槛拒绝、算子权重更新并归一、实验记录含算子、回滚恢复、未采纳不可回滚、代数上限、指纹随黄金集变化、**目标变更后血缘从第 1 代重启**、空黄金集拒绝 |
+| `test_webapp.py`（新增 6） | 6 | 资料库入库/检索/删除、seed 接口、会话往返与反馈、空问题 400、记忆接口、RSI 状态/推进/回滚 |
+
+合计：`53 + 49 = 102`。
 
 ## 3. 端到端与故障演示（实测）
 

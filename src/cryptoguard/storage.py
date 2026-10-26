@@ -8,7 +8,7 @@ from typing import Any
 from .models import RunState, utc_now
 from .security import redact
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 4
 
 _BASE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -53,6 +53,46 @@ _MIGRATIONS: dict[int, list[str]] = {
         "CREATE INDEX IF NOT EXISTS idx_tool_calls_run ON tool_calls(run_id)",
         "CREATE INDEX IF NOT EXISTS idx_events_run ON events(run_id)",
         "CREATE INDEX IF NOT EXISTS idx_artifacts_run ON artifacts(run_id)",
+    ],
+    3: [
+        """CREATE TABLE IF NOT EXISTS kb_documents (
+            doc_id TEXT PRIMARY KEY, title TEXT NOT NULL, source TEXT NOT NULL, kind TEXT NOT NULL,
+            tags_json TEXT NOT NULL DEFAULT '[]', sha256 TEXT NOT NULL, chars INTEGER NOT NULL,
+            chunk_count INTEGER NOT NULL DEFAULT 0, added_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active'
+        )""",
+        """CREATE TABLE IF NOT EXISTS kb_chunks (
+            chunk_id TEXT PRIMARY KEY, doc_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+            text TEXT NOT NULL, chars INTEGER NOT NULL, created_at TEXT NOT NULL,
+            FOREIGN KEY(doc_id) REFERENCES kb_documents(doc_id) ON DELETE CASCADE
+        )""",
+        "CREATE INDEX IF NOT EXISTS idx_kb_chunks_doc ON kb_chunks(doc_id)",
+        """CREATE TABLE IF NOT EXISTS chat_sessions (
+            session_id TEXT PRIMARY KEY, title TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'mixed',
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        )""",
+        """CREATE TABLE IF NOT EXISTS chat_messages (
+            message_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL,
+            citations_json TEXT NOT NULL DEFAULT '[]', meta_json TEXT NOT NULL DEFAULT '{}',
+            feedback TEXT, created_at TEXT NOT NULL,
+            FOREIGN KEY(session_id) REFERENCES chat_sessions(session_id) ON DELETE CASCADE
+        )""",
+        "CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(session_id)",
+        """CREATE TABLE IF NOT EXISTS memory_items (
+            memory_id TEXT PRIMARY KEY, kind TEXT NOT NULL, text TEXT NOT NULL, source TEXT NOT NULL,
+            confidence REAL NOT NULL DEFAULT 0.5, status TEXT NOT NULL DEFAULT 'inferred',
+            created_at TEXT NOT NULL, last_used_at TEXT, use_count INTEGER NOT NULL DEFAULT 0
+        )""",
+        """CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL
+        )""",
+        """CREATE TABLE IF NOT EXISTS rsi_experiments (
+            experiment_id TEXT PRIMARY KEY, created_at TEXT NOT NULL, params_json TEXT NOT NULL,
+            metrics_json TEXT NOT NULL, baseline_json TEXT NOT NULL, decision TEXT NOT NULL,
+            reason TEXT NOT NULL, case_count INTEGER NOT NULL, previous_params_json TEXT NOT NULL DEFAULT '{}'
+        )""",
+    ],
+    4: [
+        "ALTER TABLE rsi_experiments ADD COLUMN operators_json TEXT NOT NULL DEFAULT '[]'",
     ],
 }
 
@@ -251,6 +291,273 @@ class Repository:
     def approvals(self, run_id: str) -> list[dict[str, Any]]:
         rows = self.conn.execute("SELECT * FROM approvals WHERE run_id=? ORDER BY approval_id", (run_id,))
         return [dict(row) for row in rows]
+
+    # -------------------------------------------------------------- settings
+    def setting(self, key: str, default: Any = None) -> Any:
+        row = self.conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        if row is None:
+            return default
+        try:
+            return json.loads(row[0])
+        except json.JSONDecodeError:
+            return row[0]
+
+    def settings(self) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for row in self.conn.execute("SELECT key,value FROM settings"):
+            try:
+                result[row["key"]] = json.loads(row["value"])
+            except json.JSONDecodeError:
+                result[row["key"]] = row["value"]
+        return result
+
+    def set_setting(self, key: str, value: Any) -> None:
+        self.conn.execute(
+            "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            (key, json.dumps(value, ensure_ascii=False), utc_now()),
+        )
+        self.conn.commit()
+
+    def set_settings(self, mapping: dict[str, Any]) -> None:
+        now = utc_now()
+        self.conn.executemany(
+            "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            [(key, json.dumps(value, ensure_ascii=False), now) for key, value in mapping.items()],
+        )
+        self.conn.commit()
+
+    # --------------------------------------------------------- knowledge base
+    def add_document(self, document: dict[str, Any], chunks: list[dict[str, Any]]) -> None:
+        try:
+            self.conn.execute(
+                "INSERT INTO kb_documents(doc_id,title,source,kind,tags_json,sha256,chars,chunk_count,added_at,status) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (
+                    document["doc_id"], document["title"], document["source"], document["kind"],
+                    json.dumps(document.get("tags", []), ensure_ascii=False), document["sha256"],
+                    document["chars"], len(chunks), utc_now(), document.get("status", "active"),
+                ),
+            )
+            self.conn.executemany(
+                "INSERT INTO kb_chunks(chunk_id,doc_id,ordinal,text,chars,created_at) VALUES(?,?,?,?,?,?)",
+                [(chunk["chunk_id"], chunk["doc_id"], chunk["ordinal"], chunk["text"], len(chunk["text"]), utc_now()) for chunk in chunks],
+            )
+            self.conn.commit()
+        except sqlite3.IntegrityError:
+            self.conn.rollback()
+            raise
+
+    def list_documents(self, limit: int = 200, query: str = "") -> list[dict[str, Any]]:
+        if query:
+            rows = self.conn.execute(
+                "SELECT * FROM kb_documents WHERE status='active' AND (title LIKE ? OR source LIKE ? OR tags_json LIKE ?) "
+                "ORDER BY added_at DESC LIMIT ?",
+                (f"%{query}%", f"%{query}%", f"%{query}%", limit),
+            )
+        else:
+            rows = self.conn.execute("SELECT * FROM kb_documents WHERE status='active' ORDER BY added_at DESC LIMIT ?", (limit,))
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["tags"] = json.loads(item.pop("tags_json") or "[]")
+            result.append(item)
+        return result
+
+    def document(self, doc_id: str) -> dict[str, Any] | None:
+        row = self.conn.execute("SELECT * FROM kb_documents WHERE doc_id=?", (doc_id,)).fetchone()
+        if row is None:
+            return None
+        item = dict(row)
+        item["tags"] = json.loads(item.pop("tags_json") or "[]")
+        return item
+
+    def document_by_title(self, title: str) -> dict[str, Any] | None:
+        row = self.conn.execute("SELECT * FROM kb_documents WHERE title=? AND status='active' LIMIT 1", (title,)).fetchone()
+        return None if row is None else dict(row)
+
+    def delete_document(self, doc_id: str) -> None:
+        self.conn.execute("DELETE FROM kb_documents WHERE doc_id=?", (doc_id,))
+        self.conn.commit()
+
+    def all_chunks(self, limit: int = 20000) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT c.chunk_id,c.doc_id,c.ordinal,c.text,d.title,d.source,d.kind,d.tags_json "
+            "FROM kb_chunks c JOIN kb_documents d ON d.doc_id=c.doc_id "
+            "WHERE d.status='active' ORDER BY c.doc_id, c.ordinal LIMIT ?",
+            (limit,),
+        )
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["tags"] = json.loads(item.pop("tags_json") or "[]")
+            result.append(item)
+        return result
+
+    def kb_stats(self) -> dict[str, Any]:
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS documents, COALESCE(SUM(chars),0) AS chars FROM kb_documents WHERE status='active'"
+        ).fetchone()
+        chunks = self.conn.execute("SELECT COUNT(*) FROM kb_chunks").fetchone()[0]
+        latest = self.conn.execute("SELECT MAX(added_at) FROM kb_documents").fetchone()[0]
+        return {"documents": row["documents"], "chunks": chunks, "chars": row["chars"], "last_added": latest}
+
+    # ------------------------------------------------------------------ chat
+    def create_session(self, session_id: str, title: str, mode: str = "mixed") -> None:
+        now = utc_now()
+        self.conn.execute(
+            "INSERT INTO chat_sessions(session_id,title,mode,created_at,updated_at) VALUES(?,?,?,?,?)",
+            (session_id, title, mode, now, now),
+        )
+        self.conn.commit()
+
+    def list_sessions(self, limit: int = 50) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT s.*, "
+            "(SELECT COUNT(*) FROM chat_messages m WHERE m.session_id=s.session_id) AS message_count, "
+            "(SELECT content FROM chat_messages m WHERE m.session_id=s.session_id AND m.role='user' "
+            " ORDER BY m.created_at LIMIT 1) AS first_question "
+            "FROM chat_sessions s ORDER BY s.updated_at DESC LIMIT ?",
+            (limit,),
+        )
+        return [dict(row) for row in rows]
+
+    def session(self, session_id: str) -> dict[str, Any] | None:
+        row = self.conn.execute("SELECT * FROM chat_sessions WHERE session_id=?", (session_id,)).fetchone()
+        return None if row is None else dict(row)
+
+    def touch_session(self, session_id: str, title: str | None = None) -> None:
+        if title:
+            self.conn.execute("UPDATE chat_sessions SET updated_at=?, title=? WHERE session_id=?", (utc_now(), title, session_id))
+        else:
+            self.conn.execute("UPDATE chat_sessions SET updated_at=? WHERE session_id=?", (utc_now(), session_id))
+        self.conn.commit()
+
+    def delete_session(self, session_id: str) -> None:
+        self.conn.execute("DELETE FROM chat_sessions WHERE session_id=?", (session_id,))
+        self.conn.commit()
+
+    def add_message(
+        self,
+        message_id: str,
+        session_id: str,
+        role: str,
+        content: str,
+        citations: list[dict[str, Any]] | None = None,
+        meta: dict[str, Any] | None = None,
+    ) -> None:
+        self.conn.execute(
+            "INSERT INTO chat_messages(message_id,session_id,role,content,citations_json,meta_json,created_at) VALUES(?,?,?,?,?,?,?)",
+            (
+                message_id, session_id, role, content,
+                json.dumps(redact(citations or []), ensure_ascii=False),
+                json.dumps(redact(meta or {}), ensure_ascii=False),
+                utc_now(),
+            ),
+        )
+        self.conn.commit()
+
+    def messages(self, session_id: str, limit: int = 200) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM chat_messages WHERE session_id=? ORDER BY created_at, message_id LIMIT ?",
+            (session_id, limit),
+        )
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["citations"] = json.loads(item.pop("citations_json") or "[]")
+            item["meta"] = json.loads(item.pop("meta_json") or "{}")
+            result.append(item)
+        return result
+
+    def set_feedback(self, message_id: str, signal: str | None) -> bool:
+        cursor = self.conn.execute("UPDATE chat_messages SET feedback=? WHERE message_id=?", (signal, message_id))
+        self.conn.commit()
+        return cursor.rowcount > 0
+
+    def chat_counts(self) -> dict[str, Any]:
+        sessions = self.conn.execute("SELECT COUNT(*) FROM chat_sessions").fetchone()[0]
+        messages = self.conn.execute("SELECT COUNT(*) FROM chat_messages").fetchone()[0]
+        positive = self.conn.execute("SELECT COUNT(*) FROM chat_messages WHERE feedback='up'").fetchone()[0]
+        negative = self.conn.execute("SELECT COUNT(*) FROM chat_messages WHERE feedback='down'").fetchone()[0]
+        return {"sessions": sessions, "messages": messages, "feedback_up": positive, "feedback_down": negative}
+
+    # ---------------------------------------------------------------- memory
+    def add_memory(self, memory_id: str, kind: str, text: str, source: str, confidence: float, status: str = "inferred") -> None:
+        self.conn.execute(
+            "INSERT INTO memory_items(memory_id,kind,text,source,confidence,status,created_at) VALUES(?,?,?,?,?,?,?)",
+            (memory_id, kind, redact(text), source, float(confidence), status, utc_now()),
+        )
+        self.conn.commit()
+
+    def list_memory(self, status: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
+        if status:
+            rows = self.conn.execute("SELECT * FROM memory_items WHERE status=? ORDER BY created_at DESC LIMIT ?", (status, limit))
+        else:
+            rows = self.conn.execute("SELECT * FROM memory_items ORDER BY created_at DESC LIMIT ?", (limit,))
+        return [dict(row) for row in rows]
+
+    def delete_memory(self, memory_id: str) -> None:
+        self.conn.execute("DELETE FROM memory_items WHERE memory_id=?", (memory_id,))
+        self.conn.commit()
+
+    def update_memory_status(self, memory_id: str, status: str) -> bool:
+        cursor = self.conn.execute("UPDATE memory_items SET status=? WHERE memory_id=?", (status, memory_id))
+        self.conn.commit()
+        return cursor.rowcount > 0
+
+    def touch_memory(self, memory_ids: list[str]) -> None:
+        if not memory_ids:
+            return
+        now = utc_now()
+        self.conn.executemany(
+            "UPDATE memory_items SET last_used_at=?, use_count=use_count+1 WHERE memory_id=?",
+            [(now, memory_id) for memory_id in memory_ids],
+        )
+        self.conn.commit()
+
+    # ------------------------------------------------------------------- rsi
+    def add_experiment(self, experiment: dict[str, Any]) -> None:
+        self.conn.execute(
+            "INSERT INTO rsi_experiments(experiment_id,created_at,params_json,metrics_json,baseline_json,decision,reason,case_count,previous_params_json,operators_json) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (
+                experiment["experiment_id"], utc_now(),
+                json.dumps(experiment["params"], ensure_ascii=False),
+                json.dumps(experiment["metrics"], ensure_ascii=False),
+                json.dumps(experiment["baseline"], ensure_ascii=False),
+                experiment["decision"], experiment["reason"], experiment["case_count"],
+                json.dumps(experiment.get("previous_params", {}), ensure_ascii=False),
+                json.dumps(experiment.get("operators", []), ensure_ascii=False),
+            ),
+        )
+        self.conn.commit()
+
+    def list_experiments(self, limit: int = 100) -> list[dict[str, Any]]:
+        rows = self.conn.execute("SELECT * FROM rsi_experiments ORDER BY created_at DESC LIMIT ?", (limit,))
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["params"] = json.loads(item.pop("params_json"))
+            item["metrics"] = json.loads(item.pop("metrics_json"))
+            item["baseline"] = json.loads(item.pop("baseline_json"))
+            item["previous_params"] = json.loads(item.pop("previous_params_json") or "{}")
+            item["operators"] = json.loads(item.pop("operators_json") or "[]")
+            result.append(item)
+        return result
+
+    def experiment(self, experiment_id: str) -> dict[str, Any] | None:
+        row = self.conn.execute("SELECT * FROM rsi_experiments WHERE experiment_id=?", (experiment_id,)).fetchone()
+        if row is None:
+            return None
+        item = dict(row)
+        item["params"] = json.loads(item.pop("params_json"))
+        item["metrics"] = json.loads(item.pop("metrics_json"))
+        item["baseline"] = json.loads(item.pop("baseline_json"))
+        item["previous_params"] = json.loads(item.pop("previous_params_json") or "{}")
+        item["operators"] = json.loads(item.pop("operators_json") or "[]")
+        return item
 
     # ------------------------------------------------------------ aggregates
     def summary(self) -> dict[str, Any]:

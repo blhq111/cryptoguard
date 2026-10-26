@@ -6,6 +6,10 @@
 ## 已验证能力
 
 - 研究目标 → 数据收集 → 项目尽调 → 独立风险审查 → 模拟策略 → 红队 → 自动评估 → 报告。
+- **对话问答**：对本地知识库提问，答案必须带可解析引用；无依据时明确拒答，不猜测。
+- **本地知识库（RAG）**：BM25 词法检索（中文 bigram）+ 覆盖率门槛 + 资产代码加权；支持文本 / URL / 研究报告入库。
+- **记忆**：显式写入或模型抽取后人工确认；记忆只作背景，禁止当作证据引用，可随时删除。
+- **递归自我改进（RSI）**：改进检索策略，评估器与安全内核冻结，只有指标提升且无子指标退化才采纳，可回滚。
 - **确定性规则是底线，模型是增量**：规则命中的风险永远计算；模型输出必须带可解析的 evidence_id，否则被丢弃并计数。
 - 九个统一工具：行情、链上、项目事实、代币经济学、风险事件、本地检索、回测、**DeepSeek 网页搜索/抓取**（可离线降级）。
 - **DeepSeek `deepseek-flash`（V4.1-Flash）引擎**：真实 token 计量、人民币成本、JSON 修复重试、失败显式降级。
@@ -33,10 +37,23 @@ python3 -m cryptoguard demo
 python3 -m cryptoguard serve --open          # 默认 http://127.0.0.1:8787
 ```
 
+界面：概览 · **对话** · **资料库** · 研究运行 · **记忆** · **自我改进** · 工具与权限 · 审计回放。
+
+- 首次启动会自动载入 4 篇示例资料（虚构夹具），离线即可体验问答与检索。
 - 只绑 `127.0.0.1`，无认证；绑定其他地址会打印明文警告。
 - 可以在这里创建研究、审批、恢复、取消、下载报告；这些操作全部落审计（含操作者身份）。
 - 页面顶部固定显示"无真实下单 · 无转账 · 无授权"。
-- 设计与调研结论见 `docs/08-console-design.md`。
+- 设计与调研结论见 `docs/08-console-design.md`；问答/记忆/RSI 见 `docs/09-chat-rag-memory-rsi.md`。
+
+### 知识库与自我改进（命令行）
+
+```bash
+python3 -m cryptoguard kb seed                 # 载入示例资料
+python3 -m cryptoguard kb search "解锁 流通量"  # 检索测试
+python3 -m cryptoguard kb add-file notes.md    # 导入本地文件
+python3 -m cryptoguard rsi status              # 基因组 / 指标 / 演化记录
+python3 -m cryptoguard rsi run --generations 3 # 运行 1-3 代
+```
 
 ### 使用 DeepSeek 引擎
 
@@ -79,7 +96,7 @@ python3 -m cryptoguard show <run_id>        # 状态 + 产物清单
 python3 -m cryptoguard replay <run_id>      # 事件、工具调用、审批
 python3 -m cryptoguard tools                # 工具清单（模式/只读/模拟/网络）
 python3 -m cryptoguard evaluate             # 黄金套件 v2：5 个用例
-python3 -m unittest discover -s tests -v    # 53 项测试
+python3 -m unittest discover -s tests -v    # 102 项测试
 ```
 
 ## 代码导览
@@ -97,10 +114,15 @@ python3 -m unittest discover -s tests -v    # 53 项测试
 | `src/cryptoguard/evaluation.py` | 不变量检查 + 黄金用例期望 + 交付检查 |
 | `src/cryptoguard/backtest.py` | 无前视执行的确定性回测 |
 | `src/cryptoguard/reporting.py` | Markdown/JSON 报告，原子写入 + SHA-256 |
-| `src/cryptoguard/webapp.py` | 本地 HTTP 服务：只读视图 + 研究生命周期写接口 |
+| `src/cryptoguard/webapp.py` | 本地 HTTP 服务：只读视图 + 研究生命周期写接口 + 对话/资料库/记忆/RSI 接口 |
+| `src/cryptoguard/kb.py` | 知识库：切块、BM25 索引、覆盖率门槛、资产加权 |
+| `src/cryptoguard/chat.py` | 问答：检索→引用→作答；llm / 检索摘要 / 拒答 三路 |
+| `src/cryptoguard/memory.py` | 长期记忆：显式/抽取写入、召回、确认与删除 |
+| `src/cryptoguard/rsi.py` | 递归自我改进：基因组、算子权重、冻结评估、采纳与回滚 |
+| `src/cryptoguard/services.py` | 组合根：把上面四者装配成一套服务 |
 | `src/cryptoguard/web/` | 前端（原生 HTML/CSS/JS + 手写 SVG，无 CDN） |
-| `examples/` | 虚构夹具（aurora 有 critical 风险、helios 无）与黄金用例 |
-| `tests/` | 53 项：不变量、预算、恢复、安全、DeepSeek 适配器、控制台 API |
+| `examples/` | 虚构夹具、黄金研究用例、`kb_seed.json`、`rag_eval.json` |
+| `tests/` | 102 项：不变量、预算、恢复、安全、DeepSeek 适配器、控制台 API、知识库、问答、RSI |
 
 完整调用链：
 
@@ -143,11 +165,14 @@ evaluate_workflow（不变量 + 声明期望）──► render_report（原子�
 6. `docs/06-evaluation-report.md`：不变量口径、黄金套件结果、未测项。
 7. `docs/07-iteration-plan.md`：缺陷清单、优先级矩阵、迭代路线与**实施状态**。
 8. `docs/08-console-design.md`：界面调研、设计原则、视觉系统与安全边界。
+9. `docs/09-chat-rag-memory-rsi.md`：问答、知识库、记忆与递归自我改进的设计与实测。
 
 ## 当前边界
 
 - 真实数据只有 DeepSeek 搜索/抓取一路，且默认关闭；行情、链上与项目事实仍为虚构夹具。
+- 检索是**词法**（BM25），没有向量嵌入，同义改写召回不到；规模上限约 1 万切块。
+- RSI 只改进检索策略（6 个基因），不改提示词、工具或模型权重；评估只看检索与拒答，不看答案文采。
 - Agent 仍按固定顺序取数，模型不参与工具选择（I1-1 未做）；多 Agent 相对单 Agent 的质量增益尚未量化（I1-5 未做）。
-- 无跨源冲突检测、无外部分布式队列、无多租户与鉴权；控制台是本地单人工具。
+- 无跨源冲突检测、无外部分布式队列、无多租户与鉴权；控制台与记忆都是本地单人使用。
 - 回测仅 15 个虚构日观测，不构成有效策略研究。
 - 杠杆、衍生品、跨链桥、低流动性资产和高收益 DeFi 可能造成快速或全部损失；重大资金、税务、法律与合规决策必须由对应专业人士确认。

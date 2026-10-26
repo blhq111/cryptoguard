@@ -9,9 +9,15 @@
 | 界面 | 截图 |
 |---|---|
 | 概览：KPI、待处理队列、状态分布、最近运行、工具健康 | `docs/screenshots/overview.png` |
+| 对话：会话列表、消息流、引用卡片、反馈 | `docs/screenshots/chat.png` |
+| 资料库：入库工具栏、检索测试、文档表 | `docs/screenshots/library.png` |
+| 记忆：分层列表、确认与归档 | `docs/screenshots/memory.png` |
+| 自我改进：基因组、指标、演化记录、冻结规则 | `docs/screenshots/rsi.png` |
 | Run 工作区：决策横幅、11 阶段流水线、摘要 | `docs/screenshots/run-summary.png` |
 | 风险页：严重度色条、来源标注、事件分流 | `docs/screenshots/risk.png` |
 | 策略页：净值曲线、情景与仓位上限 | `docs/screenshots/strategy.png` |
+
+导航从"纯研究台"扩为两层：**研究工作台**（概览 / 运行 / 工具 / 审计）与**知识与改进**（对话 / 资料库 / 记忆 / 自我改进）。对话页沿用同一套密度与语义色，不复用聊天应用的气泡风格：消息块按角色标注、引用可展开、模式徽章常驻，避免"像聊天机器人"而"不像可核查记录"。
 
 演示数据库包含 5 种状态（3 完成 / 1 待审批 / 1 失败）与一次工具瞬时失败重试，可用 `python3 -m cryptoguard serve --open` 复现。
 

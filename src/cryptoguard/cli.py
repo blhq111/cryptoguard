@@ -75,6 +75,16 @@ def parser() -> argparse.ArgumentParser:
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8787)
     serve.add_argument("--open", action="store_true", help="Open the console in the default browser")
+
+    kb = sub.add_parser("kb", parents=[common], help="Knowledge base for chat/RAG")
+    kb.add_argument("action", choices=["seed", "list", "search", "add-file"])
+    kb.add_argument("value", nargs="?", default="")
+    kb.add_argument("--title", default="")
+
+    rsi = sub.add_parser("rsi", parents=[common], help="Recursive self-improvement loop")
+    rsi.add_argument("action", choices=["status", "run", "revert"])
+    rsi.add_argument("value", nargs="?", default="")
+    rsi.add_argument("--generations", type=int, default=1)
     return p
 
 
@@ -147,6 +157,35 @@ def main(argv: list[str] | None = None) -> int:
             result = _run_golden_evaluation(orchestrator, repo)
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0 if result["passed"] else 1
+        if args.command == "kb":
+            from .services import build_services, seed_knowledge_base
+
+            services = build_services(repo)
+            if args.action == "seed":
+                print(json.dumps(seed_knowledge_base(repo), ensure_ascii=False, indent=2))
+            elif args.action == "list":
+                print(json.dumps(services.kb.repo.list_documents(), ensure_ascii=False, indent=2))
+            elif args.action == "search":
+                params = dict(services.improver.genome().get("retrieval", {}))
+                print(json.dumps(services.kb.search_with_params(args.value, params, snippet_chars=320), ensure_ascii=False, indent=2))
+            else:
+                print(json.dumps(services.kb.ingest_file(args.value, title=args.title or None), ensure_ascii=False, indent=2))
+            return 0
+        if args.command == "rsi":
+            from .services import build_services
+
+            improver = build_services(repo).improver
+            if args.action == "status":
+                print(json.dumps(improver.status(), ensure_ascii=False, indent=2))
+            elif args.action == "revert":
+                print(json.dumps(improver.revert(args.value), ensure_ascii=False, indent=2))
+            else:
+                for _ in range(max(1, args.generations)):
+                    result = improver.run_generation()
+                    print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
+                    if result["decision"] != "promoted":
+                        break
+            return 0
         return 2
     except Exception as exc:
         print(json.dumps({"ok": False, "error_type": exc.__class__.__name__, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)

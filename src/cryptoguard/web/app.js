@@ -110,7 +110,7 @@ function parseHash() {
   const parts = raw.split('/').filter(Boolean);
   if (!parts.length) return { view: 'overview' };
   if (parts[0] === 'run' && parts[1]) return { view: 'run', id: parts[1], tab: parts[2] || 'summary' };
-  if (['overview', 'runs', 'tools', 'audit'].includes(parts[0])) return { view: parts[0] };
+  if (['overview', 'runs', 'tools', 'audit', 'chat', 'library', 'memory', 'rsi'].includes(parts[0])) return { view: parts[0] };
   return { view: 'overview' };
 }
 
@@ -210,6 +210,8 @@ function renderView() {
   if (state.view === 'runs') return renderRuns();
   if (state.view === 'tools') return renderTools();
   if (state.view === 'audit') return renderAudit();
+  const pages = window.CGPAGES || {};
+  if (pages[state.view]) return pages[state.view]();
   return renderOverview();
 }
 
@@ -1233,6 +1235,7 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') closeModal();
   const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
   if (typing) return;
+  if (['chat', 'library', 'memory', 'rsi'].includes(state.view)) return;
   if (event.key === 'j' || event.key === 'k') {
     const runs = state.bs?.runs || [];
     if (!runs.length) return;
@@ -1253,6 +1256,7 @@ function scheduleRefresh() {
   clearInterval(refreshTimer);
   refreshTimer = setInterval(async () => {
     if (document.hidden) return;
+    if (['chat', 'library', 'memory', 'rsi'].includes(state.view)) return;
     const runs = state.bs?.runs || [];
     const busy = state.run?.active || runs.some((run) => !['COMPLETED', 'FAILED', 'CANCELLED'].includes(run.state));
     if (!busy) return;
@@ -1268,6 +1272,12 @@ function scheduleRefresh() {
 }
 
 /* ------------------------------------------------------------------- boot */
+window.CG = {
+  api, esc, num, fmtInt, fmtCny, fmtPct, fmtMs, fmtTime, relTime, toast, go, state,
+  pageHead, kpi, stateChip, payloadSummary,
+  renderRail, loadBootstrap, reload: () => loadBootstrap().then(renderRail),
+};
+
 (async function boot() {
   await loadBootstrap();
   window.addEventListener('hashchange', route);

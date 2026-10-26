@@ -1,0 +1,14 @@
+[
+  {"id": "Q01", "query": "AuroraDAO 的多签治理结构是怎样的", "expect_doc": "kb-aurora-whitepaper"},
+  {"id": "Q02", "query": "AUR 前十大持有人占比多少", "expect_doc": "kb-aurora-risk-memo"},
+  {"id": "Q03", "query": "AUR 下一次解锁占流通量多少", "expect_doc": "kb-aurora-risk-memo"},
+  {"id": "Q04", "query": "AuroraDAO 的激励支出与协议收入差距", "expect_doc": "kb-aurora-risk-memo"},
+  {"id": "Q05", "query": "Helios Labs 的多签和时间锁设置", "expect_doc": "kb-helios-whitepaper"},
+  {"id": "Q06", "query": "HLT 排序器费用有多少进入金库", "expect_doc": "kb-helios-whitepaper"},
+  {"id": "Q07", "query": "HLT 下次解锁比例", "expect_doc": "kb-helios-whitepaper"},
+  {"id": "Q08", "query": "投研结论如何区分事实和推断", "expect_doc": "kb-risk-principles"},
+  {"id": "Q09", "query": "杠杆和跨链桥的风险提示", "expect_doc": "kb-risk-principles"},
+  {"id": "Q10", "query": "AuroraDAO 创始人毕业于哪所大学", "expect": "no_answer"},
+  {"id": "Q11", "query": "AUR 2027 年的价格预测", "expect_doc": "kb-risk-principles"},
+  {"id": "Q12", "query": "HLT 的清算罚金比例是多少", "expect": "no_answer"}
+]

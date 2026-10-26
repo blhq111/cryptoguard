@@ -15,6 +15,7 @@ from typing import Any
 from .errors import BudgetExceeded, InvalidTransition, ValidationError
 from .models import STAGE_ORDER, Budget, RunConfig, RunState
 from .orchestrator import Orchestrator, load_expectation
+from .services import Services, build_services, seed_knowledge_base
 from .storage import Repository
 from .tools import live_search_available
 
@@ -28,6 +29,24 @@ _LOCKS: dict[str, threading.Lock] = {}
 _LOCKS_GUARD = threading.Lock()
 _ACTIVE: set[str] = set()
 _ACTIVE_GUARD = threading.Lock()
+
+# Chat/RAG services keep the BM25 index in memory, so they are cached per database
+# instead of rebuilt on every request. The index invalidates itself when the corpus
+# changes, so a cached instance never serves stale retrieval results.
+_SERVICES: dict[str, Services] = {}
+_SERVICES_GUARD = threading.Lock()
+
+
+def services_for(db_path: str) -> Services:
+    with _SERVICES_GUARD:
+        cached = _SERVICES.get(db_path)
+        if cached is not None:
+            return cached
+    repo = Repository(db_path)
+    built = build_services(repo)
+    with _SERVICES_GUARD:
+        _SERVICES[db_path] = built
+    return built
 
 
 def _lock_for(run_id: str) -> threading.Lock:
@@ -171,13 +190,13 @@ class Handler(BaseHTTPRequestHandler):
     def _repo(self) -> Repository:
         return Repository(self.db_path)
 
-    def _guard_write(self) -> bool:
+    def _guard_write(self, require_json: bool = True) -> bool:
         """Local-only console: reject cross-origin and non-JSON writes."""
         origin = self.headers.get("Origin")
         if origin and not any(token in origin for token in ("127.0.0.1", "localhost", "::1")):
             self._error(403, "Cross-origin write rejected", "PolicyDenied")
             return False
-        if "application/json" not in (self.headers.get("Content-Type") or ""):
+        if require_json and "application/json" not in (self.headers.get("Content-Type") or ""):
             self._error(415, "Content-Type must be application/json", "ValidationError")
             return False
         return True
@@ -212,8 +231,32 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             return self._api_post(parsed.path)
-        except (ValidationError, InvalidTransition, BudgetExceeded) as exc:
+        except (ValidationError, InvalidTransition, BudgetExceeded, ValueError) as exc:
             self._error(400, str(exc), type(exc).__name__)
+        except KeyError as exc:
+            self._error(404, str(exc), "NotFound")
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            self._error(500, f"{type(exc).__name__}: {exc}")
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        parsed = urllib.parse.urlparse(self.path)
+        if not self._guard_write(require_json=False):
+            return
+        try:
+            parts = [segment for segment in parsed.path.split("/") if segment]
+            if len(parts) == 3 and parts[:2] == ["api", "library"]:
+                services = services_for(self.db_path)
+                removed = services.kb.delete(parts[2])
+                return self._json(200 if removed else 404, {"ok": removed, "doc_id": parts[2]})
+            if len(parts) == 3 and parts[:2] == ["api", "memory"]:
+                services = services_for(self.db_path)
+                return self._json(200, {"ok": True, "memory_id": parts[2], "deleted": services.memory.delete(parts[2])})
+            if len(parts) == 4 and parts[:3] == ["api", "chat", "sessions"]:
+                services = services_for(self.db_path)
+                services.chat.delete_session(parts[3])
+                return self._json(200, {"ok": True, "session_id": parts[3]})
+            self._error(404, f"Unknown endpoint: {parsed.path}", "NotFound")
         except KeyError as exc:
             self._error(404, str(exc), "NotFound")
         except Exception as exc:  # noqa: BLE001
@@ -244,6 +287,9 @@ class Handler(BaseHTTPRequestHandler):
                     "summary": repo.summary(),
                     "runs": runs,
                     "tool_stats": repo.tool_stats(),
+                    "library": repo.kb_stats(),
+                    "memory": {"total": len(repo.list_memory())},
+                    "chat": repo.chat_counts(),
                     "tools": Orchestrator(repo)._gateway(RunConfig(goal="inspect", fixture_path=DEFAULT_FIXTURE)).manifest(),
                     "system": {
                         "live_search": live_search_available(),
@@ -262,6 +308,41 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {"events": repo.recent_events(min(max(limit, 10), 500))})
             finally:
                 repo.close()
+        if path == "/api/chat/sessions":
+            services = services_for(self.db_path)
+            return self._json(200, {
+                "sessions": services.chat.list_sessions(),
+                "mode": "llm" if services.model is not None else "extractive",
+                "web_enabled": services.web_enabled,
+                "counts": services.repo.chat_counts(),
+            })
+        if path.startswith("/api/chat/sessions/"):
+            services = services_for(self.db_path)
+            return self._json(200, services.chat.history(path.split("/")[4]))
+        if path == "/api/library":
+            services = services_for(self.db_path)
+            query_text = (query.get("q") or [""])[0]
+            return self._json(200, {
+                "documents": services.kb.repo.list_documents(query=query_text),
+                "stats": services.kb.repo.kb_stats(),
+                "params": services.improver.genome().get("retrieval", {}),
+            })
+        if path == "/api/library/search":
+            services = services_for(self.db_path)
+            q = (query.get("q") or [""])[0].strip()
+            if not q:
+                return self._json(400, {"ok": False, "error": "缺少检索词"})
+            k = min(max(int((query.get("k") or ["5"])[0]), 1), 12)
+            params = dict(services.improver.genome().get("retrieval", {}))
+            params["top_k"] = k
+            results = services.kb.search_with_params(q, params, snippet_chars=320)
+            return self._json(200, {"query": q, "results": results, "params": params})
+        if path == "/api/memory":
+            services = services_for(self.db_path)
+            return self._json(200, {"items": services.memory.list(), "stats": services.memory.stats()})
+        if path == "/api/rsi":
+            services = services_for(self.db_path)
+            return self._json(200, services.improver.status())
         if path.startswith("/api/runs/"):
             run_id = path.split("/")[3]
             repo = self._repo()
@@ -279,7 +360,97 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body()
         if path == "/api/runs":
             return self._create_run(body)
+
+        # ------------------------------------------------------------- chat
         parts = [segment for segment in path.split("/") if segment]
+        if path == "/api/chat/sessions":
+            services = services_for(self.db_path)
+            session = services.chat.create_session(str(body.get("title") or ""))
+            return self._json(201, {"ok": True, "session": session})
+        if len(parts) == 5 and parts[:3] == ["api", "chat", "sessions"]:
+            services = services_for(self.db_path)
+            session_id, action = parts[3], parts[4]
+            if action == "messages":
+                text = str(body.get("text") or "").strip()
+                if not text:
+                    raise ValidationError("问题不能为空")
+                if len(text) > 2000:
+                    raise ValidationError("单个问题不超过 2000 字符")
+                result = services.chat.answer(session_id, text, use_web=bool(body.get("use_web")), actor=str(body.get("actor") or "local-user"))
+                return self._json(200, {"ok": True, **result})
+            if action == "extract-memory":
+                created = services.chat.extract_memory(session_id)
+                return self._json(200, {"ok": True, "created": created, "count": len(created)})
+        if len(parts) == 5 and parts[:3] == ["api", "chat", "messages"] and parts[4] == "feedback":
+            services = services_for(self.db_path)
+            signal = body.get("signal")
+            ok = services.chat.feedback(parts[3], signal)
+            return self._json(200 if ok else 404, {"ok": ok})
+
+        # ---------------------------------------------------------- library
+        if path == "/api/library/text":
+            services = services_for(self.db_path)
+            document = services.kb.ingest_text(
+                title=str(body.get("title") or "手动录入"),
+                text=str(body.get("text") or ""),
+                source=str(body.get("source") or "manual"),
+                kind="text",
+                tags=[str(tag) for tag in (body.get("tags") or [])][:8],
+            )
+            return self._json(201, {"ok": True, "document": document})
+        if path == "/api/library/url":
+            services = services_for(self.db_path)
+            url = str(body.get("url") or "").strip()
+            if not url:
+                raise ValidationError("缺少 url")
+            document = services.kb.ingest_url(url, title=str(body.get("title") or "") or None)
+            return self._json(201, {"ok": True, "document": document})
+        if path == "/api/library/run":
+            services = services_for(self.db_path)
+            run_id = str(body.get("run_id") or "").strip()
+            document = services.kb.ingest_run_report(run_id)
+            return self._json(201, {"ok": True, "document": document})
+        if path == "/api/library/seed":
+            outcome = seed_knowledge_base(services_for(self.db_path).repo)
+            services_for(self.db_path).kb.invalidate()
+            return self._json(200, {"ok": True, **outcome})
+
+        # ----------------------------------------------------------- memory
+        if path == "/api/memory":
+            services = services_for(self.db_path)
+            item = services.memory.add(
+                str(body.get("text") or ""),
+                kind=str(body.get("kind") or "fact"),
+                source="manual",
+                confidence=float(body.get("confidence") or 0.9),
+                status="confirmed",
+            )
+            return self._json(201, {"ok": True, "item": item})
+        if len(parts) == 4 and parts[:2] == ["api", "memory"]:
+            services = services_for(self.db_path)
+            memory_id, action = parts[2], parts[3]
+            if action == "confirm":
+                return self._json(200, {"ok": services.memory.confirm(memory_id)})
+            if action == "archive":
+                return self._json(200, {"ok": services.memory.archive(memory_id)})
+
+        # -------------------------------------------------------------- rsi
+        if path == "/api/rsi/generation":
+            services = services_for(self.db_path)
+            result = services.improver.run_generation(
+                candidates=int(body.get("candidates") or 6),
+                margin=float(body.get("margin") or 0.02),
+                seed=body.get("seed"),
+                auto_promote=bool(body.get("auto_promote", True)),
+            )
+            return self._json(200, {"ok": True, **result})
+        if path == "/api/rsi/revert":
+            services = services_for(self.db_path)
+            experiment_id = str(body.get("experiment_id") or "")
+            if not experiment_id:
+                raise ValidationError("缺少 experiment_id")
+            return self._json(200, {"ok": True, **services.improver.revert(experiment_id)})
+
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "runs":
             run_id, action = parts[2], parts[3]
             repo = self._repo()
@@ -354,7 +525,14 @@ def make_server(db_path: str, host: str = "127.0.0.1", port: int = 8787, verbose
 
 
 def serve(db_path: str, host: str = "127.0.0.1", port: int = 8787, open_browser: bool = False) -> int:
-    Repository(db_path).close()  # fail fast on an unusable path
+    repo = Repository(db_path)
+    try:
+        if repo.kb_stats()["documents"] == 0:
+            outcome = seed_knowledge_base(repo)
+            if outcome.get("added"):
+                print(f"已载入示例知识库：{outcome['added']} 篇文档（虚构夹具，可用于离线问答）")
+    finally:
+        repo.close()
     server = make_server(db_path, host, port, verbose=True)
     url = f"http://{host}:{port}/"
     print(f"CryptoGuard 本地研究台已启动：{url}")
