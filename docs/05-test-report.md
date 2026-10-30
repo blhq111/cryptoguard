@@ -3,26 +3,26 @@
 - 最终验证日期：2026-10-25（v0.2）
 - 环境：macOS（darwin）、Python 3.13.12、标准库 unittest、SQLite（WAL）
 - 网络与凭证：测试不需要网络、模型 API key 或行情凭证；DeepSeek 适配器通过本地回环桩服务验证
-- 结论：**102 项测试全部通过，0 失败、0 跳过；黄金评估 5/5 通过。**
+- 结论：**109 项测试全部通过，0 失败、0 跳过；黄金评估 5/5 通过。**
 
 ## 1. 最终执行命令与结果
 
 ```bash
 export PYTHONPATH="$PWD/src"
-python3 -m unittest discover -s tests -v      # Ran 102 tests, OK
+python3 -m unittest discover -s tests -v      # Ran 109 tests, OK
 python3 -m cryptoguard --db /tmp/cg.db evaluate  # suite cryptoguard-offline-golden-v2, passed=true
 python3 -m compileall -q src tests            # 退出码 0
 ```
 
 | 命令 | 结果 |
 |---|---|
-| `unittest discover -s tests -v` | `Ran 102 tests`，`OK`，退出码 0，耗时 14.2s |
+| `unittest discover -s tests -v` | `Ran 109 tests`，`OK`，退出码 0，耗时 13.9s |
 | `cryptoguard evaluate` | 退出码 0，`passed=true`，5/5 用例通过 |
 | `compileall -q src tests` | 退出码 0（仅证明可编译，不替代行为测试） |
 
 测试使用 `tempfile` 独立目录并在 `addCleanup` 中删除，因此**不再向仓库 `data/` 写入测试数据库**（由 `test_no_database_left_in_repo_data_dir` 守护）。
 
-## 2. 测试覆盖明细（102 项）
+## 2. 测试覆盖明细（109 项）
 
 ### 2.1 评估不变量（8 项，`test_evaluation_invariants.py`）
 
@@ -107,7 +107,21 @@ python3 -m compileall -q src tests            # 退出码 0
 | `test_rsi.py` | 13 | 状态结构、指标有界、安全内核拒越界、单代采纳真实改进、噪声级变动被门槛拒绝、算子权重更新并归一、实验记录含算子、回滚恢复、未采纳不可回滚、代数上限、指纹随黄金集变化、**目标变更后血缘从第 1 代重启**、空黄金集拒绝 |
 | `test_webapp.py`（新增 6） | 6 | 资料库入库/检索/删除、seed 接口、会话往返与反馈、空问题 400、记忆接口、RSI 状态/推进/回滚 |
 
-合计：`53 + 49 = 102`。
+### 2.7 控制台外壳契约（7 项，`test_web_shell.py`，v0.3.1 新增）
+
+| 测试 | 验证点 |
+|---|---|
+| `test_shell_has_controls` | 静态外壳确实存在导航与主操作按钮 |
+| `test_every_static_control_declares_a_handler` | **每个静态控件必须声明 `data-act` 或 `data-view`**（否则点击被静默忽略） |
+| `test_every_data_view_is_routable` | 每个 `data-view` 都在路由白名单内 |
+| `test_every_data_act_has_a_handler` | 每个 `data-act` 都有对应处理分支 |
+| `test_click_delegation_matches_both_attributes` | 点击委托必须同时匹配 `data-act` 与 `data-view`（防止回归） |
+| `test_nav_items_are_real_buttons` | 导航使用 `<button type=button>`，保留键盘可达性 |
+| `test_selftest_harness_is_available` | 浏览器内自测脚本按需加载，人工验证入口不会丢失 |
+
+这组测试针对真实缺陷：侧边栏 8 个导航项与「新建研究」按钮此前**没有任何点击处理**（委托只认 `data-act`，而导航用的是 `data-view`；主按钮则两者都缺）。截图无法发现这类问题——控件在失效与正常时长得完全一样。已做变异验证：回退修复后该组 4 项失败，恢复后全绿。
+
+合计：`53 + 49 + 7 = 109`。
 
 ## 3. 端到端与故障演示（实测）
 

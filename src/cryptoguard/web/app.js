@@ -124,7 +124,12 @@ async function route() {
   state.view = r.view;
   state.tab = r.tab || 'summary';
   document.body.dataset.view = state.view;
-  $$('.nav-item').forEach((el) => el.classList.toggle('active', el.dataset.view === state.view));
+  $$('.nav-item').forEach((el) => {
+    const current = el.dataset.view === state.view;
+    el.classList.toggle('active', current);
+    if (current) el.setAttribute('aria-current', 'page');
+    else el.removeAttribute('aria-current');
+  });
   $$('.run-item').forEach((el) => el.classList.toggle('active', el.dataset.id === r.id));
 
   if (r.view === 'run') {
@@ -1169,9 +1174,20 @@ async function submitNewRun() {
 
 /* ---------------------------------------------------------------- actions */
 document.addEventListener('click', async (event) => {
-  const el = event.target.closest('[data-act]');
+  const el = event.target.closest('[data-act], [data-view]');
   if (!el) return;
   const act = el.dataset.act;
+
+  // The static shell (sidebar, primary action) is not re-rendered by JS, so its
+  // controls must be handled declaratively too. Reading only `data-act` here left
+  // every `data-view` navigation item and the sidebar create button dead.
+  if (!act) {
+    const view = el.dataset.view;
+    if (!view) return;
+    event.preventDefault();
+    go('#/' + view);
+    return;
+  }
 
   if (act === 'new-run') return openNewRun();
   if (act === 'close-modal') return closeModal();

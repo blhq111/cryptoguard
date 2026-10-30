@@ -20,17 +20,17 @@
         </div>
       </div>
 
-      <button class="btn btn-primary btn-block" id="btn-new">＋ 新建研究</button>
+      <button class="btn btn-primary btn-block" id="btn-new" data-act="new-run">＋ 新建研究</button>
 
       <nav class="nav" id="nav">
-        <button class="nav-item" data-view="overview">概览</button>
-        <button class="nav-item" data-view="chat">对话</button>
-        <button class="nav-item" data-view="library">资料库</button>
-        <button class="nav-item" data-view="runs">研究运行</button>
-        <button class="nav-item" data-view="memory">记忆</button>
-        <button class="nav-item" data-view="rsi">自我改进</button>
-        <button class="nav-item" data-view="tools">工具与权限</button>
-        <button class="nav-item" data-view="audit">审计回放</button>
+        <button class="nav-item" type="button" data-view="overview">概览</button>
+        <button class="nav-item" type="button" data-view="chat">对话</button>
+        <button class="nav-item" type="button" data-view="library">资料库</button>
+        <button class="nav-item" type="button" data-view="runs">研究运行</button>
+        <button class="nav-item" type="button" data-view="memory">记忆</button>
+        <button class="nav-item" type="button" data-view="rsi">自我改进</button>
+        <button class="nav-item" type="button" data-view="tools">工具与权限</button>
+        <button class="nav-item" type="button" data-view="audit">审计回放</button>
       </nav>
 
       <div class="rail-section">
@@ -54,5 +54,13 @@
 
   <script src="/app.js"></script>
   <script src="/pages.js"></script>
+  <script>
+    /* Interaction smoke test, only when explicitly requested: /?selftest=1 */
+    if (new URLSearchParams(location.search).get('selftest') === '1') {
+      const probe = document.createElement('script');
+      probe.src = '/selftest.js';
+      document.body.appendChild(probe);
+    }
+  </script>
 </body>
 </html>

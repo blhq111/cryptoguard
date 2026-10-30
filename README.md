@@ -43,6 +43,7 @@ python3 -m cryptoguard serve --open          # 默认 http://127.0.0.1:8787
 - 只绑 `127.0.0.1`，无认证；绑定其他地址会打印明文警告。
 - 可以在这里创建研究、审批、恢复、取消、下载报告；这些操作全部落审计（含操作者身份）。
 - 页面顶部固定显示"无真实下单 · 无转账 · 无授权"。
+- 交互自测：打开 `http://127.0.0.1:8787/?selftest=1`，会自动点击导航、全部视图、运行条目与新建按钮，并把结果写到页面底部（`SELFTEST-PASS` / `SELFTEST-FAIL`）。截图能证明"画出来了"，这个能证明"点得动"。
 - 设计与调研结论见 `docs/08-console-design.md`；问答/记忆/RSI 见 `docs/09-chat-rag-memory-rsi.md`。
 
 ### 知识库与自我改进（命令行）
@@ -96,7 +97,7 @@ python3 -m cryptoguard show <run_id>        # 状态 + 产物清单
 python3 -m cryptoguard replay <run_id>      # 事件、工具调用、审批
 python3 -m cryptoguard tools                # 工具清单（模式/只读/模拟/网络）
 python3 -m cryptoguard evaluate             # 黄金套件 v2：5 个用例
-python3 -m unittest discover -s tests -v    # 102 项测试
+python3 -m unittest discover -s tests -v    # 109 项测试
 ```
 
 ## 代码导览
@@ -122,7 +123,7 @@ python3 -m unittest discover -s tests -v    # 102 项测试
 | `src/cryptoguard/services.py` | 组合根：把上面四者装配成一套服务 |
 | `src/cryptoguard/web/` | 前端（原生 HTML/CSS/JS + 手写 SVG，无 CDN） |
 | `examples/` | 虚构夹具、黄金研究用例、`kb_seed.json`、`rag_eval.json` |
-| `tests/` | 102 项：不变量、预算、恢复、安全、DeepSeek 适配器、控制台 API、知识库、问答、RSI |
+| `tests/` | 109 项：不变量、预算、恢复、安全、DeepSeek 适配器、控制台 API、知识库、问答、RSI、外壳契约 |
 
 完整调用链：
 
