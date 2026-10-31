@@ -31,6 +31,8 @@ python3 -m cryptoguard demo
 
 输出包含 `COMPLETED`、Run ID、步数、模型调用数、token 与人民币成本；报告写入 `reports/<run_id>.md` 与 `.json`。
 
+历史报告按月份归档在 `reports/archive/<年-月>/`，根目录只保留当前演示与最近运行的报告；`evaluate` 的汇总始终写到 `reports/evaluation-latest.json`。归档只是移动，可随时复原。
+
 ### 本地研究台（可视化）
 
 ```bash
