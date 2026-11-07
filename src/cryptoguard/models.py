@@ -96,6 +96,13 @@ class RunConfig:
     symbol: str = ""
     auto_approve: bool = False
     enable_live_data: bool = False
+    # Opt-in: let the model choose tools inside the bounded, whitelisted loop.
+    # Default False keeps the deterministic pipeline as the regression baseline.
+    agent_loop: bool = False
+    # Operator-declared plan. Empty means "let the planner decide". An explicit
+    # plan is validated by the same stage table, so a narrow workflow is a real,
+    # auditable program rather than a hidden flag.
+    plan_steps: tuple[str, ...] = ()
     fail_tool_once: str | None = None
     crash_after: str | None = None
     budget: Budget = field(default_factory=Budget)

@@ -19,3 +19,10 @@ cryptoguard-mvp.zip
 
 # Local agent workspace state (project notes, caches) is not source code.
 .workbuddy/
+
+# Desktop build output.
+dist/
+
+# Fallback secret store (only used when the macOS Keychain is unavailable).
+# It must never be committed, even though it is chmod 600.
+data/secrets.json

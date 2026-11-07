@@ -264,6 +264,7 @@ class Repository:
         model_name: str = "",
         degraded: bool = False,
         latency_ms: float = 0.0,
+        cached_tokens: int = 0,
     ) -> None:
         self.conn.execute(
             "UPDATE runs SET model_calls=model_calls+1, cost_cny=cost_cny+?, prompt_tokens=prompt_tokens+?, "
@@ -276,9 +277,40 @@ class Repository:
             {
                 "provider": provider, "model": model_name, "cost_cny": round(cost_cny, 6),
                 "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
+                "cached_tokens": cached_tokens,
                 "degraded": degraded, "latency_ms": round(latency_ms, 1),
             },
         )
+
+    def model_usage(self, run_id: str) -> dict[str, Any]:
+        """Aggregate metered usage from the event stream.
+
+        Derived from ``model_call`` events rather than a new column: the events are
+        already the audit record, and a second copy of the same numbers is a second
+        thing that can disagree.
+        """
+        prompt = completion = cached = 0
+        cost = 0.0
+        calls = 0
+        for payload in self.conn.execute(
+            "SELECT payload_json FROM events WHERE run_id=? AND kind='model_call'", (run_id,)
+        ):
+            item = json.loads(payload[0] or "{}")
+            prompt += int(item.get("prompt_tokens") or 0)
+            completion += int(item.get("completion_tokens") or 0)
+            cached += int(item.get("cached_tokens") or 0)
+            cost += float(item.get("cost_cny") or 0.0)
+            calls += 1
+        from .model import cache_hit_rate
+
+        return {
+            "calls": calls,
+            "prompt_tokens": prompt,
+            "completion_tokens": completion,
+            "cached_tokens": cached,
+            "cache_hit_rate": cache_hit_rate(prompt, cached),
+            "cost_cny": round(cost, 6),
+        }
 
     # ------------------------------------------------------------- approvals
     def approval(self, run_id: str, kind: str, status: str, actor: str, reason: str = "") -> None:

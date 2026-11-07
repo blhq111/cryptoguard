@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
 from dataclasses import asdict
 from typing import Any
 
 from ..errors import BudgetExceeded
-from ..model import ModelProvider, ModelReply, actual_cost
-from ..models import Claim, Evidence
+from ..context import ContextBuilder, ContextObject, ContextRegistry, estimate_tokens
+from ..model import ModelProvider, ModelReply, actual_cost, worst_case_cost_cny
+from ..models import Budget, Claim, Evidence
 from ..security import untrusted_text
 from ..tools.base import ToolGateway
 
@@ -52,57 +54,185 @@ class AgentBase:
         return True, result.data, None
 
     # ----------------------------------------------------------------- models
-    def _check_budget(self, run_id: str) -> None:
+    @staticmethod
+    def _prompt_text(instruction: str, payload: dict[str, Any], schema_hint: str | None) -> str:
+        """The same material the provider will serialise, for a pre-flight estimate.
+
+        Deliberately conservative: it includes the schema and instruction, which a
+        provider may add on top of the payload.
+        """
+        return "\n".join([
+            instruction or "",
+            schema_hint or "",
+            json.dumps(payload, ensure_ascii=False, default=str),
+        ])
+
+    def _worst_case_cost(self, prompt_text: str) -> float:
+        """Upper bound for the *next* call, or the flat estimate if unpriced.
+
+        A budget that admits a call on an average price is not a budget: it is a
+        hope. This computes the bill as if nothing were cache-hit and the model
+        used its full output allowance.
+        """
+        prompt_tokens = estimate_tokens(prompt_text)
+        max_output = int(getattr(self.model, "max_tokens", 2048) or 2048)
+        upper = worst_case_cost_cny(getattr(self.model, "model_name", ""), prompt_tokens, max_output)
+        if upper is None:
+            upper = float(getattr(self.model, "estimated_cost_cny", 0.0) or 0.0)
+        return upper
+
+    def _check_budget(self, run_id: str, prompt_text: str = "", defaults: Budget | None = None) -> None:
         run = self.repository.get_run(run_id)
-        budget = run["config"]["budget"]
+        defaults = defaults or Budget()
+        # A stored config may predate a budget field, or be a partial override in a
+        # test. Missing keys must fall back to the documented default rather than
+        # raising KeyError, or a legacy run becomes unresumable for the wrong reason.
+        stored = dict(run["config"].get("budget") or {})
+        budget = {
+            "max_model_calls": stored.get("max_model_calls", defaults.max_model_calls),
+            "max_cost_cny": stored.get("max_cost_cny", defaults.max_cost_cny),
+            "max_total_tokens": stored.get("max_total_tokens", defaults.max_total_tokens),
+        }
         if run["model_calls"] + 1 > budget["max_model_calls"]:
             raise BudgetExceeded(f"Model call budget exceeded（模型调用预算已用尽）: {budget['max_model_calls']}")
-        if run["cost_cny"] + getattr(self.model, "estimated_cost_cny", 0.0) > budget["max_cost_cny"]:
-            raise BudgetExceeded(f"Estimated model cost budget exceeded（成本预算已用尽）: {budget['max_cost_cny']} CNY")
+        upper = self._worst_case_cost(prompt_text)
+        if run["cost_cny"] + upper > budget["max_cost_cny"]:
+            raise BudgetExceeded(
+                f"Estimated model cost budget exceeded（成本预算已用尽）: 本次最坏成本 {upper:.4f} CNY + 已用 "
+                f"{run['cost_cny']:.4f} > 上限 {budget['max_cost_cny']} CNY"
+            )
         used_tokens = run.get("prompt_tokens", 0) + run.get("completion_tokens", 0)
-        if used_tokens >= budget.get("max_total_tokens", 400_000):
-            raise BudgetExceeded(f"Token budget exceeded（token 预算已用尽）: {budget.get('max_total_tokens')}")
+        estimated = estimate_tokens(prompt_text)
+        if used_tokens + estimated >= budget["max_total_tokens"]:
+            raise BudgetExceeded(
+                f"Token budget exceeded（token 预算已用尽）: 已用 {used_tokens} + 本次约 {estimated} "
+                f">= 上限 {budget.get('max_total_tokens')}"
+            )
 
-    def complete(self, run_id: str, instruction: str, payload: dict[str, Any], schema_hint: str | None = None) -> tuple[dict[str, Any], ModelReply]:
+    def complete(
+        self,
+        run_id: str,
+        instruction: str,
+        payload: dict[str, Any],
+        schema_hint: str | None = None,
+        *,
+        role: str | None = None,
+    ) -> tuple[dict[str, Any], ModelReply]:
         """Ask the model, but never let a provider failure crash a research run.
 
         Degradation is explicit: the caller receives ``reply.degraded`` and must
         fall back to deterministic logic while labelling the output.
+
+        ``role`` lets one agent make a *different kind* of call (for example a
+        tool-selection turn) while keeping the same budget guard, cost metering
+        and audit trail. Without it, a bounded agent loop would need its own
+        accounting code, and the two would inevitably drift apart.
         """
-        self._check_budget(run_id)
+        actor = role or self.name
+        prompt_text = self._prompt_text(instruction, payload, schema_hint)
+        self._check_budget(run_id, prompt_text)
         try:
-            reply = self.model.complete_json(self.name, instruction, payload, schema_hint)
+            reply = self.model.complete_json(actor, instruction, payload, schema_hint)
         except BudgetExceeded:
             raise
         except Exception as exc:  # provider/validation failure -> explicit degradation
-            self.repository.event(run_id, run_id, "model_degraded", self.name, {"error_type": type(exc).__name__, "error": str(exc)[:400]})
+            self.repository.event(run_id, run_id, "model_degraded", actor, {"error_type": type(exc).__name__, "error": str(exc)[:400]})
             reply = ModelReply(data={}, provider=getattr(self.model, "name", "unknown"), model=getattr(self.model, "model_name", ""), degraded=True, note=str(exc)[:400])
             # A failed call may still be billed upstream, so keep the conservative estimate.
             self.repository.record_model(
-                run_id, run_id, self.name, reply.provider, actual_cost(reply, self.model),
+                run_id, run_id, actor, reply.provider, actual_cost(reply, self.model),
                 0, 0, reply.model, True,
             )
             return {}, reply
         self.repository.record_model(
-            run_id, run_id, self.name, reply.provider, actual_cost(reply, self.model),
+            run_id, run_id, actor, reply.provider, actual_cost(reply, self.model),
             reply.prompt_tokens, reply.completion_tokens, reply.model, reply.degraded, reply.latency_ms,
+            cached_tokens=reply.cached_tokens,
         )
+        # A provider that returns a degraded reply instead of raising (the bridge
+        # does this on timeout) would otherwise leave the audit trail silent: the
+        # artifact would say degraded=True while the event stream claimed a normal
+        # model call. An auditable system must not have two versions of the truth.
+        if reply.degraded:
+            self.repository.event(
+                run_id, run_id, "model_degraded", actor,
+                {"error_type": "degraded_reply", "error": (reply.note or "provider returned a degraded reply")[:400]},
+            )
         return reply.data, reply
+
+
+CORE_TOOLS = ("market_data", "onchain_data", "project_facts", "tokenomics", "risk_events")
+KB_QUERY = "protocol governance fees security token adoption"
 
 
 class DataAgent(AgentBase):
     name = "data"
 
+    def _fixed_collection(self, run_id: str, symbol: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        raw = {name: self.tool(run_id, name, {"symbol": symbol}) for name in CORE_TOOLS}
+        documents = self.tool(run_id, "knowledge_search", {"query": KB_QUERY, "limit": 5})
+        return raw, documents
+
+    def _web_search(self, run_id: str, symbol: str, goal: str, project_name: str):
+        return self.try_tool(
+            run_id,
+            "web_search",
+            {
+                "query": f"{project_name} {symbol} 代币经济学 解锁 审计 风险".strip(),
+                "count": 6,
+                "ori_question": (goal or f"Assess {project_name}")[:128],
+            },
+        )
+
     def run(self, run_id: str, symbol: str, goal: str = "") -> dict[str, Any]:
-        raw = {
-            "market_data": self.tool(run_id, "market_data", {"symbol": symbol}),
-            "onchain_data": self.tool(run_id, "onchain_data", {"symbol": symbol}),
-            "project_facts": self.tool(run_id, "project_facts", {"symbol": symbol}),
-            "tokenomics": self.tool(run_id, "tokenomics", {"symbol": symbol}),
-            "risk_events": self.tool(run_id, "risk_events", {"symbol": symbol}),
-        }
-        documents = self.tool(run_id, "knowledge_search", {"query": "protocol governance fees security token adoption", "limit": 5})
-        project = raw["project_facts"]["data"]
+        """Deterministic baseline: a fixed tool sequence, no model choice."""
+        raw, documents = self._fixed_collection(run_id, symbol)
+        search_ok, search, gap = self._web_search(run_id, symbol, goal, raw["project_facts"]["data"]["name"])
+        return self._assemble(symbol, raw, documents, search_ok, search, gap)
+
+    def run_with_loop(self, run_id: str, symbol: str, goal: str = "", loop: Any = None) -> dict[str, Any]:
+        """Model chooses *which* tools to call, within a bounded, audited loop.
+
+        The artifact contract is identical to :meth:`run`: any tool the model
+        skipped is filled in by the deterministic path. Autonomy here changes
+        **order and initiative**, never the completeness of the evidence pack —
+        otherwise the evaluation gate would be comparing two different products.
+        """
+        from ..agentloop import BoundedAgentLoop
+
+        if loop is None:
+            loop = BoundedAgentLoop(
+                agent=self,
+                gateway=self.gateway,
+                repository=self.repository,
+                role=self.name,
+                enforce_symbol=symbol,
+            )
+        outcome = loop.run(run_id, goal)
+        observations = outcome.observations
+
+        raw: dict[str, Any] = {}
+        for name in CORE_TOOLS:
+            item = observations.get(name)
+            raw[name] = item if item is not None else self.tool(run_id, name, {"symbol": symbol})
+        documents = observations.get("knowledge_search") or self.tool(
+            run_id, "knowledge_search", {"query": KB_QUERY, "limit": 5}
+        )
+
+        search_ok, search, gap = self._web_search(run_id, symbol, goal, raw["project_facts"]["data"]["name"])
+        result = self._assemble(symbol, raw, documents, search_ok, search, gap)
+        result["tool_selection"] = outcome.to_dict()
+        return result
+
+    @staticmethod
+    def _assemble(
+        symbol: str,
+        raw: dict[str, Any],
+        documents: dict[str, Any],
+        search_ok: bool,
+        search: Any,
+        gap: str | None,
+    ) -> dict[str, Any]:
         gaps: list[str] = []
         evidence: list[dict[str, Any]] = []
         for key, item in raw.items():
@@ -118,15 +248,6 @@ class DataAgent(AgentBase):
                 )
             )
 
-        search_ok, search, gap = self.try_tool(
-            run_id,
-            "web_search",
-            {
-                "query": f"{project['name']} {symbol} 代币经济学 解锁 审计 风险".strip(),
-                "count": 6,
-                "ori_question": (goal or f"Assess {project['name']}")[:128],
-            },
-        )
         if gap:
             gaps.append(f"外部检索不可用（{gap}）；结论仅依赖本地夹具")
         web_results: list[dict[str, Any]] = []
@@ -195,10 +316,33 @@ class DueDiligenceAgent(AgentBase):
             Claim("C-INCENTIVES", "inference", f"夹具中年度激励为年度协议收入的 {incentive_ratio:.2f}x，说明存在激励依赖，而非已验证的有机经济模型。", ["E-TOKENOMICS"], "high", ["会计口径与一次性项目不可得"]),
         ]
 
+        # External documents used to be pasted in at up to 4,000 characters each,
+        # so a handful of sources could dominate the window and bury the numbers
+        # that actually decide the verdict. They are now budgeted, and anything cut
+        # keeps its evidence id so the claim can still cite it and a reader can see
+        # what was withheld.
+        registry = ContextRegistry()
+        for item in data["evidence"]:
+            if not str(item.get("scope", "")).startswith("untrusted"):
+                continue
+            body = str((item.get("content") or {}).get("summary") or (item.get("content") or {}).get("text") or "")
+            registry.put(
+                ContextObject(
+                    obj_id=item["evidence_id"],
+                    kind="document",
+                    summary=f"{item['source']} · 外部不可信文本",
+                    content=untrusted_text(body, max_chars=4000),
+                    trust="untrusted",
+                    meta={"source": item["source"], "observed_at": item.get("observed_at")},
+                )
+            )
+        builder = ContextBuilder(registry, {"external": (900, 10)})
+        for obj_id in registry.ids():
+            builder.add("external", obj_id)
+        rendered = builder.render()
         untrusted_sources = [
-            {"evidence_id": item["evidence_id"], "source": item["source"], "untrusted": True, "text": untrusted_text(str((item.get("content") or {}).get("summary") or (item.get("content") or {}).get("text") or "")[:4000])}
-            for item in data["evidence"]
-            if item.get("scope", "").startswith("untrusted")
+            {"evidence_id": obj_id, "source": (registry.get(obj_id).meta or {}).get("source", ""), "untrusted": True}
+            for obj_id in registry.ids()
         ]
         payload = {
             "symbol": symbol,
@@ -206,7 +350,10 @@ class DueDiligenceAgent(AgentBase):
             "market": market,
             "tokenomics": token,
             "evidence_ids": sorted(evidence_ids),
-            "untrusted_sources": untrusted_sources,
+            "untrusted_sources": rendered.text,
+            "untrusted_source_ids": [item["evidence_id"] for item in untrusted_sources],
+            "untrusted_context_stats": rendered.stats,
+            "read_hint": rendered.read_hint,
         }
         result, reply = self.complete(
             run_id,
@@ -268,9 +415,24 @@ class RiskSecurityAgent(AgentBase):
         model_risks, rejected = self._validate_model_risks(result.get("risks"), risks, evidence_ids)
         all_risks = risks + model_risks
         critical = any(risk["severity"] == "critical" for risk in all_risks)
+        # An empty risk list is ambiguous, and dangerously so: it reads as "safe"
+        # when it may only mean "no threshold was crossed". Stating which one it is
+        # turns a missing signal into an explicit one.
+        assessment_status = (
+            "risks_found" if all_risks
+            else ("not_assessed" if reply.degraded else "no_rule_breach")
+        )
         return {
             "independent": True,
             "risks": all_risks,
+            "assessment_status": assessment_status,
+            "assessment_scope": (
+                "本次未命中任何规则阈值，且模型未补充风险项。这是证据不足的结论，"
+                "不等同于项目安全；真实数据下必须重新评估。"
+                if assessment_status == "no_rule_breach"
+                else ("模型不可用，仅规则底线生效；覆盖范围不完整。" if assessment_status == "not_assessed"
+                      else f"共 {len(all_risks)} 项风险（规则 {len(risks)}，模型 {len(model_risks)}）。")
+            ),
             "rule_risk_count": len(risks),
             "model_risk_count": len(model_risks),
             "model_risks_rejected": rejected,

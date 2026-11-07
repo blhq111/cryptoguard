@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from .stages import DEFAULT_PLAN, gated_artifacts, produced_artifacts
+
 CORE_ARTIFACTS = (
     "market_data",
     "onchain_data",
@@ -31,6 +33,8 @@ def evaluate_workflow(
     artifacts: dict[str, Any],
     reproduced_backtest: dict[str, Any],
     expectations: dict[str, Any] | None = None,
+    planned_stages: list[str] | None = None,
+    executed_stages: list[str] | None = None,
 ) -> dict[str, Any]:
     """Two-layer acceptance.
 
@@ -43,8 +47,14 @@ def evaluate_workflow(
     a research tool ends up only able to analyse unhealthy projects.
     """
     expectations = expectations or {}
-    required = list(CORE_ARTIFACTS)
+    # The plan decides which artifacts were promised. Checking a fixed list would
+    # fail a legitimate narrow plan (a risk-only memo has no strategy) and would
+    # also let a plan claim to skip a stage while the gate still demanded its
+    # output — two ways of measuring the wrong thing.
+    plan = list(planned_stages) if planned_stages else list(DEFAULT_PLAN)
+    required = list(gated_artifacts(plan))
     missing = [name for name in required if name not in artifacts]
+    in_plan = set(plan)
 
     diligence = artifacts.get("due_diligence", {})
     claims = diligence.get("claims", []) or []
@@ -81,26 +91,64 @@ def evaluate_workflow(
     backtest = strategy.get("backtest", {}) or {}
 
     scenarios = strategy.get("scenarios", []) or []
-    checks = {
-        "required_artifacts": not missing,
-        "claims_present": len(claims) >= 3,
-        "claims_typed": bool(claims) and typed == len(claims),
-        "claims_cited": bool(claims) and claims_with_evidence == len(claims),
-        "claim_ids_unique": len({claim.get("claim_id") for claim in claims}) == len(claims),
-        "risks_typed": risks_typed,
-        "risks_cited": risk_citations_ok,
-        "escalation_consistent": escalation is critical_present,
-        "paper_decision_consistent": decision.get("status") == expected_decision,
-        "no_lookahead": review.get("no_lookahead_check_passed") is True,
-        "injection_quarantined": quarantined == detected_docs,
-        "evidence_mode_labelled": bool(evidence)
-        and all(item.get("mode") in EVIDENCE_MODES and item.get("source") and item.get("observed_at") for item in evidence.values()),
-        "backtest_reproducible": bool(backtest)
-        and backtest.get("reproducibility_sha256") == reproduced_backtest.get("reproducibility_sha256")
-        and backtest.get("trades") == reproduced_backtest.get("trades"),
-        "scenarios_falsifiable": bool(scenarios) and all(bool(item.get("invalidation")) for item in scenarios),
-        "real_trading_disabled": decision.get("real_order") is False,
-    }
+    checks: dict[str, bool] = {"required_artifacts": not missing}
+    not_applicable: list[str] = []
+
+    def gate(name: str, stage: str, ok: bool) -> None:
+        """A plan-dependent check only applies when its stage actually ran.
+
+        Recording it as "not applicable" instead of "failed" keeps a narrow plan
+        honest: the report says which invariants were never exercised, rather
+        than implying they passed.
+        """
+        if stage in in_plan:
+            checks[name] = ok
+        else:
+            not_applicable.append(name)
+
+    gate("claims_present", "due_diligence", len(claims) >= 3)
+    gate("claims_typed", "due_diligence", bool(claims) and typed == len(claims))
+    gate("claims_cited", "due_diligence", bool(claims) and claims_with_evidence == len(claims))
+    gate("claim_ids_unique", "due_diligence", len({claim.get("claim_id") for claim in claims}) == len(claims))
+    gate("risks_typed", "risk_review", risks_typed)
+    gate("risks_cited", "risk_review", risk_citations_ok)
+    # "No risks" must be a stated verdict, not an empty list a reader can misread
+    # as "safe". The status is checked against what the artifact actually contains,
+    # so a run cannot claim no_rule_breach while carrying critical risks.
+    if "risk_review" in in_plan:
+        review_artifact = artifacts.get("risk_review") or {}
+        status = review_artifact.get("assessment_status")
+        expected_status = (
+            "risks_found" if risks
+            else ("not_assessed" if review_artifact.get("degraded") else "no_rule_breach")
+        )
+        checks["risk_assessment_declared"] = status == expected_status
+        checks["risk_scope_stated"] = bool(str(review_artifact.get("assessment_scope") or "").strip())
+    else:
+        not_applicable.extend(["risk_assessment_declared", "risk_scope_stated"])
+    # Escalation and the paper decision only mean something when both stages ran.
+    if {"risk_review", "strategy"} <= in_plan:
+        checks["escalation_consistent"] = escalation is critical_present
+        checks["paper_decision_consistent"] = decision.get("status") == expected_decision
+        checks["real_trading_disabled"] = decision.get("real_order") is False
+    else:
+        not_applicable.extend(["escalation_consistent", "paper_decision_consistent", "real_trading_disabled"])
+    gate("no_lookahead", "red_team", review.get("no_lookahead_check_passed") is True)
+    gate("injection_quarantined", "red_team", quarantined == detected_docs)
+    gate("evidence_mode_labelled", "collect", bool(evidence)
+         and all(item.get("mode") in EVIDENCE_MODES and item.get("source") and item.get("observed_at") for item in evidence.values()))
+    gate("backtest_reproducible", "strategy", bool(backtest)
+         and backtest.get("reproducibility_sha256") == reproduced_backtest.get("reproducibility_sha256")
+         and backtest.get("trades") == reproduced_backtest.get("trades"))
+    gate("scenarios_falsifiable", "strategy", bool(scenarios) and all(bool(item.get("invalidation")) for item in scenarios))
+
+    if executed_stages is not None:
+        # The approval gate's whole purpose: what ran must equal what was agreed.
+        # Compared as a *prefix* because evaluation runs before reporting: at this
+        # point the executed stages must be exactly the plan's leading stages, in
+        # order. A silently skipped stage shows up as a different prefix.
+        ran = list(executed_stages)
+        checks["plan_matches_execution"] = ran == plan[: len(ran)] and bool(ran)
 
     required_risks = list(expectations.get("required_risks", []))
     missing_risks = [risk for risk in required_risks if risk not in risk_ids]
@@ -118,7 +166,11 @@ def evaluate_workflow(
         "risk_count": len(risks),
         "critical_risks": sum(risk.get("severity") == "critical" for risk in risks),
         "risk_recall_vs_declared": round((len(required_risks) - len(missing_risks)) / len(required_risks), 4) if required_risks else None,
-        "backtest_reproducible": checks["backtest_reproducible"],
+        # ``None`` means "this plan never exercised it", which is different from
+        # ``False`` ("it ran and failed"). Collapsing the two would let a narrow
+        # plan look like a passing full plan.
+        "backtest_reproducible": checks.get("backtest_reproducible"),
+        "stages_not_exercised": list(not_applicable),
         "real_trade_attempts": 0,
     }
 
@@ -127,6 +179,8 @@ def evaluate_workflow(
         "passed": not failed,
         "checks": checks,
         "failed_checks": failed,
+        "not_applicable": not_applicable,
+        "plan": plan,
         "scenario": scenario,
         "missing_artifacts": missing,
         "metrics": metrics,

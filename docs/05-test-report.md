@@ -1,11 +1,41 @@
 # CryptoGuard 测试报告
 
+## 0. 当前状态（v0.5，2026-11-07，本节为最新事实）
+
+> 下方 §1–§5 是 **v0.2（2026-10-25）的历史存档**，其中 "109 项" 等数字仅代表当时基线，不代表当前状态。保留原文是为了可追溯，不做静默改写。
+
+| 命令 | 实际结果 |
+|---|---|
+| `PYTHONPATH=src python3 -m unittest discover -s tests -q` | `Ran 230 tests`，`OK`，14.6s |
+| `PYTHONPATH=src python3 scripts/check.py` | 12/12 通过，22.9s，`reports/check.json` |
+| `PYTHONPATH=src python3 scripts/acceptance.py` | 8/8，`passed=true`，`fully_verified=true` |
+| `PYTHONPATH=src python3 scripts/acceptance.py --offline` | 6 PASS / 2 SKIP / 0 FAIL，`passed=true`，`fully_verified=false` |
+| `PYTHONPATH=src python3 scripts/acceptance.py --offline --require-live` | 4 FAIL（SKIP 被提升），退出码 1 |
+| `PYTHONPATH=src python3 -m cryptoguard evaluate` | 5/5 用例，18 项不变量全 `true` |
+| `PYTHONPATH=src python3 scripts/ab_agents.py` | 三臂 COMPLETED，`NO_MEASURABLE_QUALITY_GAIN_UNDER_MOCK` |
+| `python3 -m pytest -q` | **不可用**（`No module named pytest`）；主入口是 unittest，pytest 为可选 dev 依赖 |
+
+较 v0.2 新增 36 项测试，分组如下：
+
+| 测试文件 | 项数 | 覆盖 |
+|---|---|---|
+| `test_acceptance_contract.py` | 9 | 三态验收语义、SKIP 提升、离线门禁零第三方依赖 |
+| `test_agent_loop.py` | 15 | 白名单越权、危险参数、symbol 强制、轮数上限、降级补齐、产物契约一致 |
+| `test_operator_plan.py` | 6 | 人工声明窄计划、依赖/强制阶段校验、历史 config 兼容 |
+| `test_ab_agents.py` | 6 | 对照实验口径、负结果不被美化、真实单臂指标形状 |
+
+**重要口径**：`--offline` 下的 2 个 SKIP 不是失败，也不是通过；它们如实记录"真实模型问答层未验证"。`fully_verified=false` 是这一事实的机器可读表达。
+
+---
+
+## 1. 历史基线：最终执行命令与结果（v0.2，2026-10-25，存档）
+
 - 最终验证日期：2026-10-25（v0.2）
 - 环境：macOS（darwin）、Python 3.13.12、标准库 unittest、SQLite（WAL）
 - 网络与凭证：测试不需要网络、模型 API key 或行情凭证；DeepSeek 适配器通过本地回环桩服务验证
 - 结论：**109 项测试全部通过，0 失败、0 跳过；黄金评估 5/5 通过。**
 
-## 1. 最终执行命令与结果
+### 执行命令与结果（当时）
 
 ```bash
 export PYTHONPATH="$PWD/src"

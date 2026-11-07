@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .backtest import run_sma_backtest
 from .evaluation import evaluate_delivery, evaluate_workflow
+from .model import PROVIDERS, SUPPORTED_PROVIDERS
 from .models import Budget, RunConfig, RunState
 from .orchestrator import Orchestrator, load_expectation
 from .security import contains_injection, redact
@@ -28,7 +29,7 @@ def parser() -> argparse.ArgumentParser:
 
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--db", default=argparse.SUPPRESS, help="SQLite path")
-    common.add_argument("--model-provider", default=os.environ.get("CRYPTOGUARD_MODEL_PROVIDER", "mock"), choices=["mock", "deepseek", "openai-compatible"])
+    common.add_argument("--model-provider", default=os.environ.get("CRYPTOGUARD_MODEL_PROVIDER", "mock"), choices=list(SUPPORTED_PROVIDERS), help=f"模型通道：{PROVIDERS}")
     common.add_argument("--model", default=os.environ.get("DEEPSEEK_MODEL", "deepseek-flash"), help="Model id, e.g. deepseek-flash (ds-4.1-flash)")
     common.add_argument("--enable-live-data", action="store_true", help="Use DeepSeek Search for external evidence (requires DEEPSEEK_API_KEY)")
 
@@ -40,6 +41,8 @@ def parser() -> argparse.ArgumentParser:
         cmd.add_argument("--report-dir", default=DEFAULT_REPORT_DIR)
         cmd.add_argument("--eval-case", default="", help="Optional golden case id declaring expected risks (e.g. E2E-AURORA)")
         cmd.add_argument("--auto-approve", action="store_true", help="Explicitly approve the research plan only; never authorizes real trading")
+        cmd.add_argument("--agent-loop", action="store_true", help="Let the model choose collection tools within a bounded whitelist (opt-in; deterministic by default)")
+        cmd.add_argument("--plan-steps", default="", help="Operator-declared plan, comma separated (e.g. collect,evaluation,reporting)")
         cmd.add_argument("--fail-tool-once", default=None)
         cmd.add_argument("--crash-after", default=None, choices=["collection", "due_diligence", "risk_review", "strategy", "red_team", "evaluation", "reporting"])
         cmd.add_argument("--max-steps", type=int, default=20)
@@ -100,6 +103,9 @@ def main(argv: list[str] | None = None) -> int:
         return serve_app(_resolve_db(args), args.host, args.port, args.open)
     repo = Repository(_resolve_db(args))
     orchestrator = Orchestrator(repo)
+    # A failed run is still a *resumable* run. Tracking its id lets the error
+    # envelope name it, so recovery does not require a separate `list` call.
+    active_run_id: str | None = None
     try:
         if args.command in {"demo", "run"}:
             budget = Budget(
@@ -118,11 +124,14 @@ def main(argv: list[str] | None = None) -> int:
                 symbol=args.symbol,
                 auto_approve=args.auto_approve,
                 enable_live_data=args.enable_live_data,
+                agent_loop=bool(getattr(args, "agent_loop", False)),
+                plan_steps=tuple(part.strip() for part in args.plan_steps.split(",") if part.strip()),
                 fail_tool_once=args.fail_tool_once,
                 crash_after=args.crash_after,
                 budget=budget,
             )
             run_id = orchestrator.create(config)
+            active_run_id = run_id
             result = orchestrator.resume(run_id, load_expectation(args.eval_case)) if args.auto_approve else repo.get_run(run_id)
             print(json.dumps(_summary(result, repo), ensure_ascii=False, indent=2))
             return 0 if result["state"] in {RunState.COMPLETED.value, RunState.AWAITING_APPROVAL.value} else 1
@@ -132,6 +141,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(_summary(result, repo), ensure_ascii=False, indent=2))
             return 0
         if args.command == "resume":
+            active_run_id = args.run_id
             result = orchestrator.resume(args.run_id, load_expectation(args.eval_case))
             print(json.dumps(_summary(result, repo), ensure_ascii=False, indent=2))
             return 0 if result["state"] == RunState.COMPLETED.value else 1
@@ -188,7 +198,11 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         return 2
     except Exception as exc:
-        print(json.dumps({"ok": False, "error_type": exc.__class__.__name__, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        envelope = {"ok": False, "error_type": exc.__class__.__name__, "error": str(exc)}
+        if active_run_id:
+            envelope["run_id"] = active_run_id
+            envelope["recover"] = f"python3 -m cryptoguard resume {active_run_id}"
+        print(json.dumps(envelope, ensure_ascii=False), file=sys.stderr)
         return 1
     finally:
         repo.close()
@@ -269,7 +283,17 @@ def _run_golden_evaluation(orchestrator: Orchestrator, repo: Repository) -> dict
         "risk_events": e2e_artifacts["risk_events"],
         "documents": e2e_artifacts["documents"],
         "due_diligence": e2e_artifacts["due_diligence"],
-        "risk_review": {**e2e_artifacts["risk_review"], "risks": [], "human_escalation_required": False},
+        # The synthetic case strips every risk to prove "no critical risk is not a
+        # failure". It must strip the verdict too: leaving assessment_status at
+        # "risks_found" while risks is empty produces an artifact that contradicts
+        # itself, which the risk_assessment_declared invariant rightly rejects.
+        "risk_review": {
+            **e2e_artifacts["risk_review"],
+            "risks": [],
+            "human_escalation_required": False,
+            "assessment_status": "no_rule_breach",
+            "assessment_scope": "synthetic case: risks stripped to test the invariant",
+        },
         "strategy": {
             **e2e_artifacts["strategy"],
             "paper_decision": {"status": "ELIGIBLE_FOR_LIMITED_SIMULATION", "real_order": False, "reason": "synthetic"},

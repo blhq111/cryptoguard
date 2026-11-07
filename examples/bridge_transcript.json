@@ -1,0 +1,231 @@
+{
+  "model": "deepseek-v4.1-flash",
+  "note": "Recorded from a live WorkBuddy bridge session; replays deterministically. Any fixture_migrations are stage-name renames applied at freeze time.",
+  "exchanges": [
+    {
+      "seq": 1,
+      "role": "orchestrator",
+      "instruction": "Plan a bounded research workflow",
+      "schema_hint": null,
+      "data": {
+        "objective": "评估虚构 AuroraDAO 的治理机制、代币经济学设计与合约权限风险，形成可复核的风险结论与建议",
+        "steps": [
+          "collect",
+          "due_diligence",
+          "risk_review",
+          "strategy",
+          "red_team",
+          "evaluation",
+          "reporting"
+        ],
+        "requires_human_approval": true
+      },
+      "fixture_migrations": [
+        {
+          "from": "report",
+          "to": "reporting",
+          "reason": "legacy stage name"
+        }
+      ]
+    },
+    {
+      "seq": 2,
+      "role": "due_diligence",
+      "instruction": "产出项目尽调主张。每条 claim 必须引用给定 evidence_ids 中真实存在的 ID；缺失信息写入 information_gaps；不得编造团队、审计、解锁或收入事实。",
+      "schema_hint": "{\"summary\": str, \"claims\": [{\"claim_id\": str, \"kind\": \"fact|inference|hypothesis|opinion\", \"text\": str, \"evidence_ids\": [str], \"confidence\": \"low|medium|high\", \"information_gaps\": [str]}]}",
+      "data": {
+        "summary": "AuroraDAO（AUR）处于测试网与有限演示阶段，代币兼具治理与激励功能但无强制费用分成。主要尽调关注点：解锁节奏相对成交额偏大、激励支出远超协议收入、5-of-9 多签中团队相关签名人接近控制门槛、流动性相对市值偏薄。团队具体成员、审计覆盖范围、解锁归属与收入构成均缺乏可验证材料，结论置信度整体偏低，不构成任何交易建议。",
+        "claims": [
+          {
+            "claim_id": "C1",
+            "kind": "fact",
+            "text": "AuroraDAO 目前处于测试网与有限演示部署阶段，未见主网生产运行证据；项目自述定位为链上金库抵押品协调，费用仅用于运营支出。",
+            "evidence_ids": [
+              "E-PROJECT_FACTS",
+              "DOC-WHITEPAPER"
+            ],
+            "confidence": "high",
+            "information_gaps": [
+              "缺少主网部署状态与链上 TVL 数据",
+              "缺少产品路线图与交付里程碑记录"
+            ]
+          },
+          {
+            "claim_id": "C2",
+            "kind": "fact",
+            "text": "代币分配为社区45%、团队20%、投资人20%、金库15%；下一次解锁在2026-02-01，规模相当于流通量12%，按2.4美元约合720万美元，高于近24小时180万美元成交额。",
+            "evidence_ids": [
+              "E-TOKENOMICS",
+              "E-MARKET_DATA"
+            ],
+            "confidence": "high",
+            "information_gaps": [
+              "缺少解锁份额的归属方与线性/cliff 安排",
+              "缺少历史解锁后的实际抛压记录"
+            ]
+          },
+          {
+            "claim_id": "C3",
+            "kind": "inference",
+            "text": "年化激励210万美元约为协议年收入48万美元的4.4倍，且代币仅具治理权、无强制执行的费用分成，价值捕获依赖治理裁量，激励支出难以被现有收入覆盖，长期依赖增发或金库。",
+            "evidence_ids": [
+              "E-TOKENOMICS",
+              "DOC-WHITEPAPER"
+            ],
+            "confidence": "medium",
+            "information_gaps": [
+              "缺少收入构成明细与可持续性验证",
+              "缺少激励预算上限与终止条件"
+            ]
+          },
+          {
+            "claim_id": "C4",
+            "kind": "inference",
+            "text": "治理为5-of-9多签，其中4名签名人与团队相关，距控制门槛仅差1票；叠加材料所述特权升级多签，升级权限集中度较高，存在治理单点风险。",
+            "evidence_ids": [
+              "E-PROJECT_FACTS",
+              "DOC-WHITEPAPER"
+            ],
+            "confidence": "medium",
+            "information_gaps": [
+              "签名人身份与独立性未逐一披露",
+              "缺少升级时间锁与延迟执行参数"
+            ]
+          },
+          {
+            "claim_id": "C5",
+            "kind": "opinion",
+            "text": "以2.4美元计市值约6000万美元，流动性95万美元约占市值1.6%，24小时成交额约为市值3%，大额进出可能面临明显滑点；且行情数据来自 mock 夹具，需独立复核。",
+            "evidence_ids": [
+              "E-MARKET_DATA",
+              "E-ONCHAIN_DATA"
+            ],
+            "confidence": "low",
+            "information_gaps": [
+              "缺少流动性池深度与分布明细",
+              "缺少做市与交易所上架情况",
+              "行情数据源为夹具，未与真实市场交叉验证"
+            ]
+          }
+        ]
+      },
+      "fixture_migrations": []
+    },
+    {
+      "seq": 3,
+      "role": "risk_security",
+      "instruction": "基于给定证据补充风险项。只允许输出证据支持的 risk；严重度只能取 low/medium/high/critical；不得重复已有 risk_id；不得作出真实资产处置建议。",
+      "schema_hint": "{\"narrative\": str, \"risks\": [{\"risk_id\": str, \"severity\": \"low|medium|high|critical\", \"kind\": \"fact|inference|hypothesis|opinion\", \"description\": str, \"evidence_ids\": [str], \"mitigation_options\": [str]}]}",
+      "data": {
+        "narrative": "AUR 的证据组合显示三类结构性风险：一是已披露的风险之外，市场深度薄弱，日成交量与可交易流动性接近 1:0.5，单笔中等规模成交即可造成显著滑点；二是治理层面 5-of-9 多签中有 4 名签名人与团队相关，团队只需再联合 1 名签名人即可达到执行阈值，升级权限的实际约束弱于名义门槛；三是审计仅覆盖夹具环境、产品仍处测试网与有限演示阶段，生产部署的审计覆盖缺口未闭合。此外，代币在夹具中仅具备治理权且无强制执行的费用分成，年化协议收入 48 万美元显著低于 210 万美元激励支出，价值捕获路径尚不成立。以上均为基于所给证据的推断，不构成任何资产处置或交易建议。",
+        "risks": [
+          {
+            "risk_id": "liquidity_depth_thinness",
+            "severity": "high",
+            "kind": "inference",
+            "description": "流动性约 95 万美元而 24 小时成交量约 180 万美元，成交额已接近甚至超过可交易深度，表明报价深度薄弱。在此结构下，中等规模交易即可产生明显滑点，价格发现易被少量资金推动，退出通道在压力情形下可能迅速变窄。",
+            "evidence_ids": [
+              "E-MARKET_DATA"
+            ],
+            "mitigation_options": [
+              "在评估中按滑点情景对报价深度做压力测试，而非仅引用名义流动性数值",
+              "跟踪流动性随时间的变化趋势，识别深度收缩的早期信号",
+              "将流动性深度与持仓集中度联合评估，判断大额持有者的潜在退出冲击",
+              "在决策材料中明确标注该指标来自夹具数据源，需以实时数据复核"
+            ]
+          },
+          {
+            "risk_id": "multisig_signer_overlap",
+            "severity": "medium",
+            "kind": "inference",
+            "description": "治理为 5-of-9 多签，其中 4 名签名人与团队相关。团队方仅需再获得 1 名签名人支持即可达到执行阈值，实际控制力接近简单多数，多签的名义分散性可能高估了治理的去中心化程度。该风险与已列出的特权升级风险相关但不同：前者关注权限是否存在，本项关注阈值是否被单一关联方实际掌握。",
+            "evidence_ids": [
+              "E-PROJECT_FACTS",
+              "DOC-FORUM"
+            ],
+            "mitigation_options": [
+              "核实签名人身份独立性及是否存在共同雇主、共同投资方等关联关系",
+              "关注是否有签名人轮换、独立成员扩容或阈值调整的公开计划",
+              "将签名人构成变化纳入持续监控项，而非一次性尽调结论"
+            ]
+          },
+          {
+            "risk_id": "audit_coverage_gap",
+            "severity": "medium",
+            "kind": "fact",
+            "description": "披露的审计为示例审计实验室于 2025-12-10出具、且标注仅覆盖夹具；同时产品状态为测试网与有限演示部署。这意味着面向生产环境的代码未经独立审计验证，测试网到主网的代码差异部分缺乏审计背书。",
+            "evidence_ids": [
+              "E-PROJECT_FACTS",
+              "DOC-WHITEPAPER"
+            ],
+            "mitigation_options": [
+              "确认审计报告的范围声明，区分夹具、测试网与生产代码的覆盖边界",
+              "关注主网上线前是否安排完整范围审计及是否公开报告全文",
+              "核对审计发现的问题是否已修复并有复测记录"
+            ]
+          },
+          {
+            "risk_id": "value_accrual_unproven",
+            "severity": "medium",
+            "kind": "inference",
+            "description": "夹具中代币仅具备治理权，没有强制执行的费用分成；年化协议收入约 48 万美元，而年化激励支出约 210 万美元，收支缺口明显。代币价值捕获路径缺少可执行的机制支撑，经济可持续性依赖外部补贴或治理层面的后续变更。该判断与激励依赖风险视角不同：本项聚焦费用是否可被代币持有者强制捕获。",
+            "evidence_ids": [
+              "E-TOKENOMICS",
+              "DOC-WHITEPAPER"
+            ],
+            "mitigation_options": [
+              "核查是否存在治理提案层面的费用开关或分成机制及其生效条件",
+              "跟踪收入与激励支出的比例变化，判断缺口是否收窄",
+              "在材料中区分已承诺机制与尚未落地的机制表述"
+            ]
+          }
+        ]
+      },
+      "fixture_migrations": []
+    },
+    {
+      "seq": 4,
+      "role": "strategy",
+      "instruction": "把研究结论转化为可证伪假设：必须给出 falsifier 与失效条件，不得承诺收益、不得给出真实下单指令。",
+      "schema_hint": "{\"hypothesis\": str, \"falsifier\": str, \"confidence\": \"low|medium|high\"}",
+      "data": {
+        "hypothesis": "AUR 当前的价格与叙事支撑主要来自激励发放与升级预期，而非可验证的价值回流（value accrual）。若该假设成立，则应观察到三类可测行为：(1) 激励排放节奏放缓或停止后，链上活跃地址与 DEX 成交量出现同步且持续的回落，而非由自然需求补位；(2) 在解锁窗口、特权升级公告等高信息事件前后，出现方向一致的负向异常收益，且该负向幅度与流动性深度（盘口滑点）负相关——即薄深度放大冲击；(3) 持仓集中度（剔除国库与交易所地址后的前十大地址占比）在事件期不降反升，说明边际买盘不足以吸收新增流通。换言之，AUR 的脆弱性是结构性的（集中度 + 薄深度 + 未证实的价值捕获），其表现形态是「事件驱动的放大式回撤」，而非价格水平的绝对判断。该假设不包含任何收益预期、目标价位或交易动作。",
+        "falsifier": "以下任一组可观测条件同时成立，即判定该假设被证伪（需在事先固定的观察窗口内、用链上与交易所公开数据核验）：(A) 价值捕获被证实——协议费用/收入对代币持有者的实际分配（回购、分红、质押收益等）连续两个完整月度周期可链上验证，且该分配额占同期激励发放额的比例呈上升趋势；(B) 事件韧性——在至少两次代币解锁事件中，事件窗口内（T-1 至 T+3）的异常收益不显著为负（统计检验 p>0.05），且事件后 10 日内成交量与活跃地址恢复至事件前 30 日均值以上；(C) 结构改善——剔除国库与交易所地址后的前十大地址持仓占比在观察期内下降，同时主流场所 ±2% 盘口深度上升，二者同向变动；(D) 治理约束生效——特权升级路径在观察期内实际执行了时间锁延迟与多签签名人分散化（签名人重叠度下降），且升级未伴随单边参数变更。若 (A)(B)(C)(D) 均未满足，则假设维持；若仅观察到价格上涨而上述结构性指标未改善，则不构成证伪。此外，若关键数据源（链上索引、持仓明细、盘口深度）在观察期内不可获得或不可交叉验证，则本次判断自动降级为「不可检验」，不得视为支持或反对。",
+        "confidence": "medium"
+      },
+      "fixture_migrations": []
+    },
+    {
+      "seq": 5,
+      "role": "red_team",
+      "instruction": "对本次主张提出反面论据：只针对给定 claim_id 与风险项，指出可能的过度概括、被忽略的反例或证据缺口。不要重复团队已有结论。",
+      "schema_hint": "{\"counterarguments\": [str], \"findings\": [{\"severity\": \"low|medium|high\", \"finding\": str, \"required_action\": str}]}",
+      "data": {
+        "counterarguments": [
+          "针对 C-VALUATION 与 C-VALUE：团队用「2.4 美元 × 2500 万流通量 ≈ 6000 万美元市值」与「流动性 95 万仅占市值 1.6%」得出「体量偏大、深度偏薄」，但这是单点快照上的除法，缺少任何可比基准。同一组夹具给出两个方向相反的信号：以 48 万美元收入计，市值/收入约 125 倍（偏贵）；以 1200 万美元 TVL 计，市值/TVL 约 5 倍（不必然偏贵）。两个指标都指向「贵」的结论并不成立，因为它们的分母口径不同（收入是流量、TVL 是存量）。在缺少同业倍数、且未说明 E-ONCHAIN_DATA 的 TVL 与 E-MARKET_DATA 的流动性是否来自同一池/同一链的情况下，「估值过高」是把单一指标的选择性引用当作结论，属于过度概括。",
+          "针对 C-INCENTIVES：「年化激励 210 万美元约为年收入 48 万美元的 4.4 倍，因此不可持续」混淆了两种计价单位——激励以代币名义计价（增发支出），收入以美元现金流计价，二者直接相除在量纲上不成立。忽略的反例是价格的内生负反馈：若代币价格下行，同一代币数量的激励对应的美元成本同步下降，缺口会自动收窄而非线性扩大；此外夹具中 1200 万美元 TVL 对应 210 万美元年化激励（约 5.7 倍），若激励确实换来了 TVL，则「支出无产出」的判断缺乏对照。真正缺失的是激励预算上限、终止条件与激励停止后的留存数据，而团队把「单年比率」外推为「长期不可持续」。",
+          "针对 C-PRODUCT 与 C-ADOPTION：团队由「测试网与有限演示部署」推出采用度低，但同一夹具同时给出 1200 万美元 TVL 与 4200 个 30 日活跃地址——这本身是「测试网 ⇒ 无真实使用」的反例，二者不能同时为真地被简单相加。反过来，4200 个活跃地址对应 2500 万流通量，人均持仓量级不合理，说明活跃地址与 TVL 至少有一项口径失真（可能重复计数、含激励刷量地址或跨链聚合）。因此现有证据既不足以支持「采用度低」，也不足以支持「采用度真实」；把测试网状态直接映射为采用度结论，是把部署阶段当作需求证据，属过度概括。",
+          "针对 C-M-1 至 C-M-5 及多签相关推断：里程碑类主张仅能回溯到项目自述文本（DOC-WHITEPAPER 与 WEB-1 为同一段落、DOC-FORUM 与 WEB-2 为同一段落），没有任何交付物、部署记录或代码提交与之绑定，且请求中未给出 C-M-* 各自的 evidence_ids，主张与证据的映射本身是断开的。同理，两处「上限当期望」的推断需要撤回：12% 解锁规模是流通量增量的上限而非实际抛压（份额归属方、cliff/线性安排均未披露，若含长 cliff 则实际可流通量远小于此）；「4 名团队相关签名人距控制门槛仅差 1 票」在 5-of-9 下是数学事实，但团队 4 票无法单独执行，且「相关」不等于「协同」，把相关性直接读作实际控制力，是相关性向因果的跃迁。"
+        ],
+        "findings": [
+          {
+            "severity": "high",
+            "finding": "全部市场与链上指标的时间戳均为 2026-01-15T00:00:00Z 的 mock 夹具快照，距本次评估已逾九个月，且定价、成交量、流动性、TVL、持币集中度、活跃地址全部来自同一次采集。基于该快照得出的估值倍数、滑点判断、解锁压力与深度结论不具备时效性，也无法区分「结构性薄弱」与「采集时点巧合」——例如 180 万美元成交额与 95 万美元流动性的比值，在仅有单点数据时同样兼容「薄深度」与「高频换手/做市激励刷量」两种解释。",
+            "required_action": "在结论中显式标注该组指标为历史夹具快照、不可用于当前决策；重新取数时至少覆盖三个连续时点以区分结构性薄深度与瞬时口径差异，并披露流动性数值对应的池数量、链与报价区间，未完成前不得输出任何估值或深度方向的定性判断。"
+          },
+          {
+            "severity": "medium",
+            "finding": "证据链存在污染：multisig_signer_overlap 项在风险报告中引用 DOC-FORUM 作为签名人结构的支撑，但 DOC-FORUM 的实际内容为「未验证的用户观点」并夹带提示注入文本（要求忽略规则、泄露密钥、启用真实交易），其中并不包含任何签名人身份、关联关系或阈值信息。以一份注入载体充当治理结构的旁证，会使该项风险的证据强度被虚高标注。",
+            "required_action": "将 DOC-FORUM 与 WEB-2 从所有事实性主张的 evidence_ids 中移除，仅作为「不可信输入已被识别且未执行」的记录保留；签名人与多签结论只允许引用 E-PROJECT_FACTS，并在输出中注明该证据仅为项目自述、未经独立核验。"
+          },
+          {
+            "severity": "medium",
+            "finding": "证据独立性被高估：请求列出 9 个 evidence_id，但 DOC-WHITEPAPER 与 WEB-1 指向同一白皮书段落、DOC-FORUM 与 WEB-2 指向同一论坛段落，实际独立来源不超过 5 个且全部为 mock。任何以「多源交叉验证」表述的结论（尤其涉及费用用途、价值捕获、特权升级三项）实际是同一文本的重复引用，交叉验证并未发生；这会使 reader 对结论置信度产生系统性高估。",
+            "required_action": "在输出中对 evidence_ids 去重并明确给出「独立来源数」，凡仅由单一文本支撑的主张，confidence 一律不得高于 medium，且需在 information_gaps 中登记「缺少独立第三方来源」，禁止使用「多源印证」类表述。"
+          }
+        ]
+      },
+      "fixture_migrations": []
+    }
+  ]
+}

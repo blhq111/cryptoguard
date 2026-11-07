@@ -21,6 +21,7 @@ import time
 import uuid
 from typing import Any, Callable
 
+from .context import ContextBuilder, ContextObject, ContextReader, ContextRegistry
 from .kb import KnowledgeBase
 from .memory import MemoryStore
 from .model import ModelProvider, ModelReply
@@ -28,10 +29,31 @@ from .security import untrusted_text
 
 ANSWER_SCHEMA = (
     '{"answer": str, "citations": ["S1", "S2"], "confidence": "low|medium|high", '
-    '"insufficient_evidence": bool, "followups": [str]}'
+    '"insufficient_evidence": bool, "followups": [str], "need_more": ["S7"]}'
 )
 HISTORY_TURNS = 6
-MAX_CONTEXT_CHARS = 6000
+
+# Greetings and capability questions are not research questions. Running them
+# through retrieval guarantees a refusal ("no evidence in the knowledge base"),
+# which reads as a broken assistant rather than a working one. They are answered
+# by a deterministic fast path: no model, no retrieval, no refusal.
+GREETINGS = (
+    "你好", "您好", "hi", "hello", "hey", "在吗", "早上好", "下午好", "晚上好",
+    "谢谢", "多谢", "thanks", "thank you", "ok", "好的", "收到",
+)
+CAPABILITY_PATTERNS = (
+    "你能做什么", "你会什么", "能干什么", "怎么用", "如何使用", "使用说明", "帮助", "help",
+    "支持什么", "有什么功能", "你是谁",
+)
+SMALLTALK_REPLY = (
+    "你好。我是本地加密资产研究台的分析助手，当前工作在**检索摘要模式**"
+    "（未配置模型时，回答直接引用知识库原文，不做归纳）。\n\n"
+    "我可以做这些事：\n"
+    "- 就本地知识库提问，回答会标注 `[S1]` 这类可核验引用；\n"
+    "- 没有依据时明确拒答，不猜测；\n"
+    "- 运行多 Agent 研究流程（概览 → 新建研究）。\n\n"
+    "想用生成式回答，可以在右上角「设置」里配置模型服务商。"
+)
 REFUSAL_TEXT = "当前知识库中没有足够依据回答这个问题。我已停止推断，而不是给出看似合理的猜测。"
 
 SYSTEM_RULES = (
@@ -43,6 +65,28 @@ SYSTEM_RULES = (
     "5. 不编造数字、时间、来源或审计结论；不确定就写不确定。\n"
     "6. 只输出 JSON object，不要输出解释性前言。"
 )
+
+
+def classify_message(text: str) -> str:
+    """Deterministic intent split: ``smalltalk`` vs ``research``.
+
+    Deliberately conservative. A message is smalltalk only when it is short and
+    carries no research subject: a greeting with a ticker attached ("你好，AUR 解锁压力？")
+    is a research question that happens to start politely.
+    """
+    raw = (text or "").strip()
+    compact = raw.replace(" ", "").replace("，", "").replace(",", "").replace("！", "").replace("!", "").strip()
+    lowered = compact.lower()
+    if not compact or len(compact) > 30:
+        return "research"
+    for greeting in GREETINGS:
+        if lowered == greeting or lowered.startswith(greeting) and len(lowered) <= len(greeting) + 3:
+            # Anything longer than the greeting plus a couple of characters is
+            # assumed to carry a real question.
+            return "smalltalk"
+    if any(pattern in compact for pattern in CAPABILITY_PATTERNS):
+        return "smalltalk"
+    return "research"
 
 
 class ChatService:
@@ -101,6 +145,14 @@ class ChatService:
         else:
             self.repo.touch_session(session_id)
 
+        # 0. fast path ------------------------------------------------------
+        # Answer greetings and capability questions without touching retrieval.
+        # This is a deterministic rule, not a model judgement: it must behave the
+        # same way with and without a configured provider.
+        intent = classify_message(text)
+        if intent == "smalltalk":
+            return self._record_smalltalk(session_id, user_message_id, text, actor, started)
+
         # 1. retrieval -----------------------------------------------------
         hits = self.kb.search_with_params(text, params, snippet_chars=int(params.get("snippet_chars", 240)))
         memory_hits = self.memory.recall(text, {"top_k": 3, "min_confidence": 0.4})
@@ -113,28 +165,87 @@ class ChatService:
                 web_note = f"联网检索不可用：{type(exc).__name__}: {str(exc)[:120]}"
 
         sources = self._build_sources(hits, web_results)
+        payload: dict[str, Any] = {}
+        expanded_ids: list[str] = []
         # 2. compose -------------------------------------------------------
-        if not sources:
-            reply = ModelReply(data={}, provider="none", model="none", degraded=False)
-            answer_text = REFUSAL_TEXT
-            citations: list[dict[str, Any]] = []
-            mode = "refusal"
-            ungrounded = False
-            dropped: list[str] = []
-            followups: list[str] = []
-            insufficient = True
-        elif self.model is None:
-            answer_text, citations = self._extractive(sources)
-            reply = ModelReply(data={}, provider="none", model="none")
-            mode = "extractive"
-            ungrounded = False
-            dropped = []
-            followups = []
-            insufficient = False
+        # A configured model answers, whether or not retrieval found anything.
+        #
+        # The previous order checked "no snippets" first and refused, so with a
+        # model configured the assistant still behaved like a search box: any
+        # question outside the knowledge base was refused and the model was never
+        # called. Retrieval is an input to the answer, not a gate in front of it.
+        # With no snippets the model answers from its own knowledge and the reply
+        # is labelled ungrounded, which is a weaker claim than a cited answer but
+        # an honest one — silence was neither.
+        if self.model is None:
+            if not sources:
+                reply = ModelReply(data={}, provider="none", model="none", degraded=False)
+                answer_text = REFUSAL_TEXT
+                citations: list[dict[str, Any]] = []
+                mode = "refusal"
+                ungrounded = False
+                dropped: list[str] = []
+                followups: list[str] = []
+                insufficient = True
+            else:
+                answer_text, citations = self._extractive(sources)
+                reply = ModelReply(data={}, provider="none", model="none")
+                mode = "extractive"
+                ungrounded = False
+                dropped = []
+                followups = []
+                insufficient = False
         else:
             payload = self._prompt_payload(session_id, text, sources, memory_hits)
-            reply = self.model.complete_json("chat", "基于检索片段回答问题，并给出可核验引用。", payload, ANSWER_SCHEMA)
+            instruction = (
+                "基于检索片段回答问题，并给出可核验引用。"
+                if sources else
+                "知识库中没有与该问题相关的片段。请用你自己的知识直接回答，"
+                "并在 answer 开头用一句话说明「以下回答不来自知识库」。"
+                "citations 必须为空数组，insufficient_evidence 设为 false。"
+            )
+            try:
+                reply = self.model.complete_json("chat", instruction, payload, ANSWER_SCHEMA)
+            except Exception as exc:  # noqa: BLE001
+                # A provider failure must not take the conversation down. Chat had
+                # no degradation path at all: one timeout, one 429, one malformed
+                # JSON body and the request returned 500 — the user saw "不能对话"
+                # and every later attempt failed the same way. The evidence is
+                # already retrieved, so answer extractively and say so.
+                answer_text, citations = self._extractive(sources)
+                reply = ModelReply(
+                    data={},
+                    provider=getattr(self.model, "name", "unknown"),
+                    model=getattr(self.model, "model_name", ""),
+                    degraded=True,
+                    note=f"{type(exc).__name__}: {str(exc)[:300]}",
+                )
+                return self._persist_answer(dict(
+                    session_id=session_id, user_message_id=user_message_id, text=text, actor=actor,
+                    started=started, answer_text=answer_text, citations=citations, reply=reply,
+                    mode="extractive", ungrounded=False, dropped=[], followups=[],
+                    insufficient=False, payload=payload, expanded_ids=expanded_ids,
+                    sources=sources, memory_hits=memory_hits, params=params, web_note=web_note,
+                ))
             data = reply.data or {}
+            # One bounded read-back: the prompt advertises spilt sources by id, so
+            # the model must be able to ask for them, or the pointer is decoration.
+            requested = [str(item).strip("[] ") for item in (data.get("need_more") or [])][:3]
+            if requested:
+                expanded = self._expand_once(payload, requested)
+                if expanded is not None:
+                    retry = self.model.complete_json(
+                        "chat", "已按你的请求展开被省略的来源，请基于完整内容重新作答。", expanded, ANSWER_SCHEMA
+                    )
+                    if (retry.data or {}).get("answer"):
+                        reply, data = retry, dict(retry.data or {})
+                        expanded_ids = expanded.get("expanded_ids", [])
+                    else:
+                        expanded_ids = []
+                else:
+                    expanded_ids = []
+            else:
+                expanded_ids = []
             answer_text = str(data.get("answer", "")).strip()
             dropped = []
             citations = []
@@ -158,38 +269,66 @@ class ChatService:
                 mode = "llm"
             ungrounded = mode == "llm" and not citations
 
-        latency_ms = (time.perf_counter() - started) * 1000
+        return self._persist_answer(dict(
+            session_id=session_id, user_message_id=user_message_id, text=text, actor=actor,
+            started=started, answer_text=answer_text, citations=citations, reply=reply,
+            mode=mode, ungrounded=ungrounded, dropped=dropped, followups=followups,
+            insufficient=insufficient, payload=payload, expanded_ids=expanded_ids,
+            sources=sources, memory_hits=memory_hits, params=params, web_note=web_note,
+        ))
+
+    def _persist_answer(self, state: dict[str, Any]) -> dict[str, Any]:
+        """Store an answer and shape the API envelope.
+
+        Shared by the normal path and the degradation path so a degraded reply is
+        recorded exactly like any other — same schema, same fields, just with
+        ``degraded`` and ``model_error`` set. Two code paths writing two shapes is
+        how a client ends up rendering a degraded answer as a normal one.
+        """
+        session_id = state["session_id"]
+        payload = state["payload"]
+        reply = state["reply"]
+        mode = state["mode"]
+        citations = state["citations"]
+        answer_text = state["answer_text"]
+        memory_hits = state["memory_hits"]
+        sources = state["sources"]
+        web_note = state["web_note"]
+        latency_ms = (time.perf_counter() - state["started"]) * 1000
         assistant_id = "msg_" + uuid.uuid4().hex[:10]
         meta = {
             "mode": mode,
-            "ungrounded": ungrounded,
-            "dropped_citations": dropped,
-            "insufficient_evidence": insufficient,
-            "followups": followups,
+            "ungrounded": state["ungrounded"],
+            "dropped_citations": state["dropped"],
+            "insufficient_evidence": state["insufficient"],
+            "followups": state["followups"],
             "retrieval": [self._source_brief(source) for source in sources],
-            "retrieval_params": params,
+            "retrieval_params": state["params"],
+            "context_budget": (payload.get("context_budget") if self.model is not None else None),
+            "expanded_ids": state["expanded_ids"],
             "memory_used": [{"memory_id": item["memory_id"], "text": item["text"], "status": item["status"]} for item in memory_hits],
             "web_note": web_note,
             "provider": reply.provider,
             "model": reply.model,
             "degraded": reply.degraded,
+            "model_error": reply.note if reply.degraded else "",
             "cost_cny": reply.cost_cny,
             "latency_ms": round(latency_ms, 1),
-            "actor": actor,
+            "actor": state["actor"],
         }
         self.repo.add_message(assistant_id, session_id, "assistant", answer_text, citations, meta)
         self.repo.touch_session(session_id)
 
-        # 3. explicit memory ----------------------------------------------
         memory_written = None
-        if MemoryStore.looks_explicit(text):
+        if MemoryStore.looks_explicit(state["text"]):
             memory_written = self.memory.add(
-                MemoryStore.explicit_payload(text), kind="preference", source=f"chat:{session_id}", confidence=0.95, status="confirmed"
+                MemoryStore.explicit_payload(state["text"]), kind="preference",
+                source=f"chat:{session_id}", confidence=0.95, status="confirmed",
             )
             memory_written["text"] = memory_written["text"][:200]
 
         return {
-            "user_message_id": user_message_id,
+            "user_message_id": state["user_message_id"],
             "message": {
                 "message_id": assistant_id,
                 "role": "assistant",
@@ -239,31 +378,119 @@ class ChatService:
     def _prompt_payload(
         self, session_id: str, question: str, sources: list[dict[str, Any]], memory_hits: list[dict[str, Any]]
     ) -> dict[str, Any]:
-        history = self.repo.messages(session_id)[:-1][-HISTORY_TURNS:]
-        recent = [{"role": item["role"], "content": item["content"][:400]} for item in history]
-        blocks = []
-        budget = MAX_CONTEXT_CHARS
+        """Assemble context through the budgeted builder instead of greedy filling.
+
+        The previous version walked ``sources`` in rank order and cut at a character
+        budget with no marker: whatever fell past the line vanished, and the model
+        could not tell that a source had been dropped. Now every item either fits or
+        leaves an addressable pointer, and the four sections have independent
+        budgets so a chatty history cannot starve the evidence.
+
+        Memory is a *separate section with its own trust label*, so "user
+        preference" cannot be quoted as "evidence" — that separation used to be a
+        sentence in the system prompt, which is a request rather than a guarantee.
+        """
+        registry = ContextRegistry()
+        registry.put(
+            ContextObject("q", "question", "本轮用户问题", question, trust="user_input")
+        )
         for source in sources:
-            body = source["quote"]
-            if budget - len(body) < 0:
-                body = body[: max(0, budget)]
-            budget -= len(body)
-            if budget < 0:
-                break
-            label = f"[{source['id']}] 来源：{source['source']}（{source['title']}）"
-            blocks.append(f"{label}\n{untrusted_text(body, max_chars=1200)}")
-            if budget <= 0:
-                break
-        return {
+            links = (f"doc:{source['doc_id']}",) if source.get("doc_id") else ()
+            registry.put(
+                ContextObject(
+                    obj_id=source["id"],
+                    kind="snippet",
+                    summary=f"{source['title']} · {source['source']}",
+                    content=untrusted_text(source["quote"], max_chars=1200),
+                    links=links,
+                    trust="untrusted",
+                )
+            )
+            if source.get("doc_id"):
+                registry.put(
+                    ContextObject(
+                        obj_id=f"doc:{source['doc_id']}",
+                        kind="document_ref",
+                        summary=f"文档 {source['title']}",
+                        content=f"doc_id={source['doc_id']} title={source['title']} source={source['source']}",
+                        trust="untrusted",
+                    )
+                )
+        for item in memory_hits:
+            registry.put(
+                ContextObject(
+                    obj_id=f"mem:{item['memory_id']}",
+                    kind="memory",
+                    summary=f"{item['kind']} · {item['status']}",
+                    content=item["text"],
+                    trust="user_context",
+                )
+            )
+        history = self.repo.messages(session_id)[:-1][-HISTORY_TURNS:]
+        for index, item in enumerate(history):
+            registry.put(
+                ContextObject(
+                    obj_id=f"turn:{index}",
+                    kind="turn",
+                    summary=f"{item['role']} 的历史发言",
+                    content=str(item["content"])[:600],
+                    trust="user_input" if item["role"] == "user" else "trusted",
+                )
+            )
+
+        builder = ContextBuilder(
+            registry,
+            {"question": (160, 0), "memory": (320, 10), "evidence": (1600, 20), "history": (420, 30)},
+        )
+        builder.add("question", "q", level="full")
+        for item in memory_hits:
+            builder.add("memory", f"mem:{item['memory_id']}")
+        for source in sources:
+            builder.add("evidence", source["id"])
+        for index in range(len(history)):
+            builder.add("history", f"turn:{index}")
+        rendered = builder.render()
+
+        payload = {
             "question": question,
-            "retrieved_snippets": "\n\n".join(blocks),
+            "retrieved_snippets": builder.sections["evidence"].body(),
             "user_memory": [
                 {"text": item["text"], "status": item["status"], "note": "用户偏好/背景，不是事实证据"}
                 for item in memory_hits
             ],
-            "recent_turns": recent,
+            "recent_turns": [{"role": item["role"], "content": str(item["content"])[:400]} for item in history],
             "output_schema": ANSWER_SCHEMA,
+            "context_budget": rendered.stats,
+            "read_hint": rendered.read_hint,
         }
+        self._last_context = {"registry": registry, "rendered": rendered}
+        return payload
+
+    def _expand_once(self, payload: dict[str, Any], requested: list[str]) -> dict[str, Any] | None:
+        """One bounded follow-up read when the model asks for spilled items.
+
+        Without this, a pointer in the prompt would be a dead end for the model: it
+        could see that something was withheld but had no way to ask for it. Exactly
+        one extra round is allowed, which keeps the cost of curiosity bounded.
+        """
+        state = getattr(self, "_last_context", None)
+        if not state:
+            return None
+        reader = ContextReader(state["registry"], max_reads=4)
+        available = {obj_id: state["registry"].get(obj_id) for obj_id in requested}
+        fetched = []
+        for obj_id in requested[:3]:
+            if available.get(obj_id) is None:
+                continue
+            page = reader.read(obj_id)
+            if page.get("ok"):
+                fetched.append(f"[{obj_id}] {page['content']}")
+        if not fetched:
+            return None
+        expanded = dict(payload)
+        expanded["retrieved_snippets"] = payload["retrieved_snippets"] + "\n\n【按需展开】\n" + "\n\n".join(fetched)
+        expanded["expanded_ids"] = [obj_id for obj_id in requested[:3] if available.get(obj_id)]
+        return expanded
 
     @staticmethod
     def _extractive(sources: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:

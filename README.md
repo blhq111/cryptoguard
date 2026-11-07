@@ -6,7 +6,9 @@
 ## 已验证能力
 
 - 研究目标 → 数据收集 → 项目尽调 → 独立风险审查 → 模拟策略 → 红队 → 自动评估 → 报告。
-- **对话问答**：对本地知识库提问，答案必须带可解析引用；无依据时明确拒答，不猜测。
+- **对话问答**：对本地知识库提问，答案必须带可解析引用；无依据时明确拒答，不猜测。问候与能力类问题走确定性快路径，不会被当成“无依据”而拒答。
+- **模型服务商可在界面配置**：服务商 / 端点 / 模型 / 密钥，密钥写入 macOS Keychain（不可用时降级为 0600 文件），永不回显；「测试连接」发真实请求，不假设保存即可用。
+- **macOS 原生应用**：`scripts/build_macos_app.sh` 产出 `dist/CryptoGuard.app`，Swift + WKWebView 壳在空闲端口拉起本地服务，壳内无业务逻辑。
 - **本地知识库（RAG）**：BM25 词法检索（中文 bigram）+ 覆盖率门槛 + 资产代码加权；支持文本 / URL / 研究报告入库。
 - **记忆**：显式写入或模型抽取后人工确认；记忆只作背景，禁止当作证据引用，可随时删除。
 - **递归自我改进（RSI）**：改进检索策略，评估器与安全内核冻结，只有指标提升且无子指标退化才采纳，可回滚。
@@ -19,6 +21,13 @@
 - 评估分两层：**不变量**（与资产无关，决定通过与否）+ **黄金用例期望**（写在 `examples/eval_cases.json`）。
 - t−1 信号 / t 日开盘执行、费用与滑点、复现哈希、报告原子写入。
 - 本地研究台：运行队列、待处理队列、11 阶段流水线、证据链、风险矩阵、回测曲线、审计时间线、审批操作。
+- **模型代理桥**：`--model-provider bridge` 把推理交给外部 WorkBuddy 模型（文件桥、可审计、可录制回放）；超时或未命中时显式降级，不伪造结论。
+- **可重复端到端测试**：`scripts/e2e_cli.py` / `e2e_api.py` / `e2e_bridge.py` 三套用例 + `context_ab.py` 上下文 A/B + `agent-browser` 真实点击，共 182 项检查。
+- **计划驱动执行**：`plan.steps` 经声明式阶段表校验（依赖闭合、强制阶段、未知阶段拒绝）后驱动状态机；跳过阶段时评估按声明产物验收，未执行的检查记为 `not_applicable`，并强制 `plan_matches_execution` 一致。支持 `--plan-steps` 由人工声明窄计划（跳过规划调用，仍走同一校验）。
+- **成本准入用最坏上界**：按 prompt 估算 + 模型输出上限计价，而非固定常数；缓存命中率由事件流聚合展示。
+- **受限工具选择循环**（`--agent-loop`，默认关闭）：模型在角色白名单内**提议**工具调用，网关执行二次校验；`symbol` 由编排层强制、网络工具不在任何白名单、轮数与每轮调用数硬上限，任何降级都由确定性序列补齐证据包并标 `degraded`。
+- **三态交付验收 + 零依赖离线门禁**：`PASS / FAIL / SKIP` 分开统计，`passed` 与 `fully_verified` 双字段；`scripts/check.py` 在纯标准库环境下一条命令跑完 12 层离线检查，无需凭证与浏览器。
+- **可证伪的对照实验**：`scripts/ab_agents.py` 对 `single / multi_fixed / multi_loop` 三臂输出质量、工具调用、时延、成本四联表，并如实报告负结果。
 
 ## 快速开始
 
@@ -37,7 +46,19 @@ python3 -m cryptoguard demo
 
 ```bash
 python3 -m cryptoguard serve --open          # 默认 http://127.0.0.1:8787
+
+bash scripts/build_macos_app.sh              # 打包为 macOS 应用
+open dist/CryptoGuard.app
+
+PYTHONPATH=src python3 scripts/acceptance.py             # 交付级验收：8 层一次跑完
+PYTHONPATH=src python3 scripts/acceptance.py --offline    # 不注入模型配置、不发起真实请求
+PYTHONPATH=src python3 scripts/check.py                  # 零依赖离线门禁：12 项
+PYTHONPATH=src python3 scripts/ab_agents.py              # 三臂对照实验
 ```
+
+验收覆盖单元测试、CLI、HTTP API、桥接降级、浏览器交互（8 视图 / 3 弹窗 / 全部输入框）、界面完整对话、以及真实模型的知识库内外问答。结果写入 `reports/acceptance.json`：三种状态 `PASS / FAIL / SKIP` 分开，`passed` 表示无失败，`fully_verified` 表示**既无失败也无跳过**；缺浏览器工具或缺凭证记 SKIP 而非 FAIL，`--require-live` 可将 SKIP 提升为 FAIL 用于交付前门禁。
+
+`scripts/check.py` 是 CI / 干净克隆的主入口：只依赖标准库，依次跑编译、单测、黄金评估、三套端到端、安全内核断言、离线 demo、工具选择循环与对照实验，结果写入 `reports/check.json`。
 
 界面：概览 · **对话** · **资料库** · 研究运行 · **记忆** · **自我改进** · 工具与权限 · 审计回放。
 
@@ -73,6 +94,18 @@ python3 -m cryptoguard run \
 - 成本按**高峰时段列表价**计量（flash：输入 2 元/M、输出 8 元/M、缓存命中 0.04 元/M），预算估算偏保守。
 - 未配置 key 时一切功能仍可离线运行，Mock 模式零成本。
 
+### 让模型选择工具 / 人工声明窄计划（均为显式开关）
+
+```bash
+# 默认关闭：确定性固定序列，作为回归基线
+python3 -m cryptoguard demo --agent-loop
+
+# 只做「采集 → 评估 → 报告」：跳过规划调用，仍经同一阶段表校验
+python3 -m cryptoguard demo --plan-steps collect,evaluation,reporting
+```
+
+`--agent-loop` 只让模型**提议**工具；角色白名单、参数 Schema、策略内核、预算、审计全部仍由 `ToolGateway` 决定。模型不能切换研究标的、开启实时数据或触及真实资产操作。跳过的工具由确定性序列补齐，因此产物契约与固定序列完全一致。`--plan-steps` 的窄计划会明确把未执行的检查记为 `not_applicable`，不会伪装成"全部通过"。
+
 ### 人工审批流程
 
 ```bash
@@ -99,15 +132,19 @@ python3 -m cryptoguard show <run_id>        # 状态 + 产物清单
 python3 -m cryptoguard replay <run_id>      # 事件、工具调用、审批
 python3 -m cryptoguard tools                # 工具清单（模式/只读/模拟/网络）
 python3 -m cryptoguard evaluate             # 黄金套件 v2：5 个用例
-python3 -m unittest discover -s tests -v    # 109 项测试
+python3 -m unittest discover -s tests -v    # 230 项测试（主测试入口）
 ```
+
+项目运行时零第三方依赖，测试主入口是标准库 `unittest`。若偏好 pytest，先 `pip install -e '.[dev]'`（可选开发依赖），再运行 `pytest`；`pyproject.toml` 的 pytest 配置只是兼容项，不是必需入口。
 
 ## 代码导览
 
 | 路径 | 职责 |
 |---|---|
 | `src/cryptoguard/cli.py` | 命令行、审批、恢复、回放、黄金评估、控制台入口 |
-| `src/cryptoguard/orchestrator.py` | 状态机、检查点、预算、终止、故障注入 |
+| `src/cryptoguard/orchestrator.py` | 状态机、检查点、预算、终止、故障注入；人工声明计划与工具循环开关 |
+| `src/cryptoguard/stages.py` | 声明式阶段表：依赖、强制阶段、计划校验与产物验收 |
+| `src/cryptoguard/agentloop.py` | **受限动作协议**：角色白名单、参数消毒、轮数上限、降级补齐、逐轮审计 |
 | `src/cryptoguard/agents/roles.py` | 数据、尽调、风险、策略、红队；规则底线 + 模型增量 + 引用校验 |
 | `src/cryptoguard/tools/base.py` | 工具注册、Schema、权限、超时、重试、缓存、审计、**持久化预算计数** |
 | `src/cryptoguard/tools/mock.py` | 7 个夹具工具，统一符号契约 |
@@ -124,8 +161,11 @@ python3 -m unittest discover -s tests -v    # 109 项测试
 | `src/cryptoguard/rsi.py` | 递归自我改进：基因组、算子权重、冻结评估、采纳与回滚 |
 | `src/cryptoguard/services.py` | 组合根：把上面四者装配成一套服务 |
 | `src/cryptoguard/web/` | 前端（原生 HTML/CSS/JS + 手写 SVG，无 CDN） |
+| `scripts/check.py` | 零依赖离线门禁（12 项），CI / 干净克隆主入口 |
+| `scripts/acceptance.py` | 交付级 8 层验收，PASS/FAIL/SKIP 三态 |
+| `scripts/ab_agents.py` | 三臂对照实验（质量/调用数/时延/成本） |
 | `examples/` | 虚构夹具、黄金研究用例、`kb_seed.json`、`rag_eval.json` |
-| `tests/` | 109 项：不变量、预算、恢复、安全、DeepSeek 适配器、控制台 API、知识库、问答、RSI、外壳契约 |
+| `tests/` | 230 项：不变量、预算、恢复、安全、DeepSeek 适配器、控制台 API、知识库、问答、RSI、外壳契约、验收契约、工具循环、人工计划、对照实验 |
 
 完整调用链：
 
@@ -169,13 +209,20 @@ evaluate_workflow（不变量 + 声明期望）──► render_report（原子�
 7. `docs/07-iteration-plan.md`：缺陷清单、优先级矩阵、迭代路线与**实施状态**。
 8. `docs/08-console-design.md`：界面调研、设计原则、视觉系统与安全边界。
 9. `docs/09-chat-rag-memory-rsi.md`：问答、知识库、记忆与递归自我改进的设计与实测。
+10. `docs/10-context-engineering-review.md`：上下文工程复盘（Inline/Spill、链式召回、前缀缓存），含代码级诊断、实测压缩数据与改进路线。`context.py` 后续已接入 `chat.py`（四分区预算）与 `DueDiligenceAgent`（不可信文本装配），接入证据见 `docs/13-remediation-report.md` §4–5。
+11. `docs/11-e2e-test-plan.md`：端到端测试方案（7 层 30+ 用例）与逐条真实执行记录、缺陷登记。
+12. `docs/12-e2e-closure-report.md`：测试→模型代理→浏览器→迭代的全链路闭环报告。
+13. `docs/13-remediation-report.md`：两个 P0（计划不生效、成本假精度）+ 登记缺陷 + 四项工程债的修复报告与证据。
+14. `docs/14-desktop-and-model-config.md`：对话意图分流、模型服务商配置与密钥存储、本地 WorkBuddy 接入范围、macOS 应用打包。
+15. `docs/15-goals-and-gap-analysis.md`：**目标声明与差距分析（v0.5）**——实测基线、"测试不能通过"的根因、差距矩阵、本轮范围与验收判据。
+16. `docs/16-iteration-report.md`：本轮交付与验证报告，含关键决策、工程陷阱、能力清单、动手练习与下一阶段方向。
 
 ## 当前边界
 
 - 真实数据只有 DeepSeek 搜索/抓取一路，且默认关闭；行情、链上与项目事实仍为虚构夹具。
 - 检索是**词法**（BM25），没有向量嵌入，同义改写召回不到；规模上限约 1 万切块。
 - RSI 只改进检索策略（6 个基因），不改提示词、工具或模型权重；评估只看检索与拒答，不看答案文采。
-- Agent 仍按固定顺序取数，模型不参与工具选择（I1-1 未做）；多 Agent 相对单 Agent 的质量增益尚未量化（I1-5 未做）。
-- 无跨源冲突检测、无外部分布式队列、无多租户与鉴权；控制台与记忆都是本地单人使用。
+- 工具选择循环（I1-1）已在 `collect` 阶段实现但**默认关闭**，尚未扩展到尽调/风险角色的自主取证；对照实验（I1-5）目前只有确定性 Mock 下的结构性口径，**真实模型的质量增益仍未测量**，不得据现有结果宣称"多 Agent 更优"。
+- 无跨源冲突检测（`cross_source_conflicts` 恒为空）、无样本外回测、无事件哈希链、无独立预警调度器、无任务模板路由；无外部分布式队列、无多租户与鉴权，控制台与记忆都是本地单人使用。
 - 回测仅 15 个虚构日观测，不构成有效策略研究。
 - 杠杆、衍生品、跨链桥、低流动性资产和高收益 DeFi 可能造成快速或全部损失；重大资金、税务、法律与合规决策必须由对应专业人士确认。

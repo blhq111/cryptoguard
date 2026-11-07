@@ -12,6 +12,18 @@ from .errors import SourceUnavailable, ValidationError
 
 DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 DEFAULT_MODEL = "deepseek-flash"
+
+# One source of truth for the provider surface. The CLI, the console and the
+# adapter factory all read this, so a provider can never be accepted by one entry
+# point and rejected by another, and adding a provider is a one-line change.
+PROVIDERS: dict[str, str] = {
+    "mock": "确定性 Mock，零成本、可离线，用于回归",
+    "bridge": "经文件桥把推理交给外部 WorkBuddy 模型（可录制回放）",
+    "deepseek": "直连 DeepSeek API，需要 DEEPSEEK_API_KEY",
+    "openai-compatible": "任意 OpenAI 兼容端点，需要显式成本估计",
+}
+SUPPORTED_PROVIDERS = tuple(PROVIDERS)
+
 MODEL_ALIASES = {
     "deepseek-flash": "deepseek-flash",
     "ds-4.1-flash": "deepseek-flash",
@@ -81,9 +93,13 @@ class MockModel:
         return self.estimated_cost_cny
 
     def complete_json(self, role: str, instruction: str, payload: dict[str, Any], schema_hint: str | None = None) -> ModelReply:
+        from .stages import DEFAULT_PLAN
+
         symbol = payload.get("symbol", "UNKNOWN")
         if role == "orchestrator":
-            data = {"objective": payload.get("goal", ""), "steps": ["collect", "due_diligence", "risk_review", "strategy", "red_team", "evaluation", "report"], "requires_human_approval": True}
+            # The stage list comes from the table, never a copy. A second copy is
+            # how "report" survived here while the table said "reporting".
+            data = {"objective": payload.get("goal", ""), "steps": list(DEFAULT_PLAN), "requires_human_approval": True}
         elif role == "due_diligence":
             data = {
                 "summary": f"{symbol} 夹具分析：产品、治理、代币价值捕获与采用情况都需要独立核验；当前结论仅基于单一虚构夹具。",
@@ -95,6 +111,32 @@ class MockModel:
                 "hypothesis": f"若 {symbol} 的采用度在激励退坡后仍能增长，价值捕获可能改善。",
                 "falsifier": "激励下降后协议收入未持续改善，或流动性跌破设定阈值。",
                 "confidence": "low",
+            }
+        elif role == "tool_selector":
+            # A deterministic *different* choice, so the loop can be exercised
+            # offline without pretending to measure model quality. It deliberately
+            # selects a subset in a non-canonical order; the loop must complete
+            # the rest. Local import avoids a module cycle (roles imports model).
+            from .agents.roles import CORE_TOOLS, KB_QUERY
+
+            missing = [name for name in payload.get("missing_required", []) if isinstance(name, str)]
+            preferred = ("onchain_data", "tokenomics", "market_data", "project_facts",
+                         "risk_events", "knowledge_search")
+            ordered = [name for name in preferred if name in missing]
+            ordered += [name for name in missing if name not in ordered]
+            chosen = ordered[:4]
+            symbol = payload.get("symbol", symbol)
+            data = {
+                "thought": "优先核查链上集中度、解锁与供给，再补齐其余证据（确定性 Mock 选择）",
+                "tool_calls": [
+                    {
+                        "name": name,
+                        "args": ({"symbol": symbol} if name in CORE_TOOLS
+                                 else {"query": KB_QUERY, "limit": 5}),
+                    }
+                    for name in chosen
+                ],
+                "final": {"done": True, "selected": len(chosen)},
             }
         else:
             data = {"text": "确定性 Mock 输出", "confidence": "low"}
@@ -127,6 +169,34 @@ def actual_cost(reply: "ModelReply", model: Any) -> float:
     if reply.prompt_tokens or reply.completion_tokens:
         return reply.cost_cny
     return float(getattr(model, "estimated_cost_cny", 0.0) or 0.0)
+
+
+def worst_case_cost_cny(model_name: str, prompt_tokens: int, max_output_tokens: int) -> float | None:
+    """Upper bound for one call, or ``None`` when the model's price is unknown.
+
+    Admission control must use an upper bound, not an average. The previous guard
+    added a flat 0.02 CNY per call regardless of payload, so a long-context call
+    costing ~0.5 CNY would pass ~25 times before the budget noticed. ``cached=0``
+    is deliberate: assuming a cache hit would under-estimate the bill.
+    """
+    price = PRICING_CNY_PER_MTOK.get(model_name)
+    if price is None:
+        return None
+    return round(
+        (max(prompt_tokens, 0) * price["input_miss"] + max(max_output_tokens, 0) * price["output"]) / 1_000_000,
+        6,
+    )
+
+
+def cache_hit_rate(prompt_tokens: int, cached_tokens: int) -> float | None:
+    """Share of prompt tokens served from a provider-side prefix cache.
+
+    Worth reporting because a stable prompt prefix is a design property we claim;
+    without this number the claim is untestable.
+    """
+    if prompt_tokens <= 0:
+        return None
+    return round(max(min(cached_tokens / prompt_tokens, 1.0), 0.0), 4)
 
 
 @dataclass
@@ -338,6 +408,15 @@ def _http_detail(exc: urllib.error.HTTPError) -> str:
 def model_from_env(provider: str = "mock", model: str = "") -> ModelProvider:
     if provider == "mock":
         return MockModel()
+    if provider == "bridge":
+        from .bridge import BridgeModel
+
+        return BridgeModel(
+            directory=os.environ.get("CRYPTOGUARD_BRIDGE_DIR", "/tmp/cg-bridge"),
+            timeout_seconds=float(os.environ.get("CRYPTOGUARD_BRIDGE_TIMEOUT", "180")),
+            replay_path=os.environ.get("CRYPTOGUARD_BRIDGE_REPLAY") or None,
+            label=model or "workbuddy-bridge",
+        )
     if provider in ("deepseek", "ds"):
         api_key = os.environ.get("DEEPSEEK_API_KEY") or os.environ.get("CRYPTOGUARD_DEEPSEEK_API_KEY") or ""
         if not api_key:

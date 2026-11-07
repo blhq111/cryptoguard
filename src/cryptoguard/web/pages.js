@@ -20,12 +20,33 @@
     main().innerHTML = html;
   }
 
+  function modelOptionsHtml() {
+    const model = (CG.state.bs && CG.state.bs.model) || {};
+    const profiles = model.profiles || [];
+    const current = model.provider || 'none';
+    const parts = [`<option value="none" ${current === 'none' ? 'selected' : ''}>不启用模型（检索摘要）</option>`];
+    for (const p of profiles) {
+      // A profile without a key would switch to something unusable; label it
+      // instead of hiding it, so the user knows why it is not selectable.
+      const label = `${p.label} · ${p.model || '默认模型'}${p.key_present ? '' : '（缺 Key）'}`;
+      parts.push(`<option value="${esc(p.provider)}" ${current === p.provider ? 'selected' : ''}>${esc(label)}</option>`);
+    }
+    parts.push('<option value="__manage__">管理模型…</option>');
+    return parts.join('');
+  }
+
+  function modelChipLabel() {
+    const model = (CG.state && CG.state.bs && CG.state.bs.model) || {};
+    if (model.generative && model.usable) return `${model.model || model.provider} · 生成式`;
+    return '检索摘要模式';
+  }
+
   function fail(err) {
     page(`<div class="page"><div class="banner bad">${esc(err.message || String(err))}</div></div>`);
   }
 
-  const MODE_LABEL = { llm: '模型生成', extractive: '检索摘要', refusal: '拒答', unknown: '—' };
-  const MODE_CHIP = { llm: 'info', extractive: 'warn', refusal: 'bad', unknown: 'mute' };
+  const MODE_LABEL = { llm: '模型生成', extractive: '检索摘要', refusal: '无依据', smalltalk: '直接回复', unknown: '—' };
+  const MODE_CHIP = { llm: 'info', extractive: 'warn', refusal: 'mute', smalltalk: 'info', unknown: 'mute' };
   const KIND_LABEL = { preference: '偏好', constraint: '约束', decision: '决策', fact: '事实' };
   const STATUS_LABEL = { confirmed: '已确认', inferred: '待确认', archived: '已归档' };
   const OP_LABEL = {
@@ -164,7 +185,9 @@
             <div class="eyebrow">对话 / ${esc(chat.sessionId || '')}</div>
             <div class="row" style="gap:8px">
               <h1 style="font-size:16px">知识库问答</h1>
-              <span class="chip ${extractive ? 'warn' : 'info'}">${extractive ? '检索摘要模式' : 'DeepSeek 模型'}</span>
+              <select class="chip ${extractive ? 'warn' : 'info'}" id="chat-model" title="切换模型">
+                ${modelOptionsHtml()}
+              </select>
               ${chat.web ? '<span class="chip ok">联网检索开启</span>' : ''}
             </div>
           </div>
@@ -176,7 +199,10 @@
 
         ${
           extractive
-            ? `<div class="banner warn" style="margin:0 16px 8px"><div><strong>未启用模型</strong>：未检测到 DEEPSEEK_API_KEY，回答为知识库原文摘录，不含归纳或推断；配置密钥后自动切换为生成式回答。</div></div>`
+            ? `<div class="banner" style="margin:0 16px 8px;display:flex;gap:10px;align-items:center;justify-content:space-between">
+                 <div><strong>检索摘要模式</strong>：回答直接引用知识库原文，不做归纳。配置模型后可获得生成式回答。</div>
+                 <button class="btn btn-sm" data-act="settings" style="flex:0 0 auto">配置模型</button>
+               </div>`
             : ''
         }
 
@@ -207,6 +233,25 @@
       chat.web = event.target.checked;
       paintChat();
     });
+    const modelSelect = $('#chat-model');
+    if (modelSelect) {
+      modelSelect.addEventListener('change', async (event) => {
+        const value = event.target.value;
+        if (value === '__manage__') {
+          modelSelect.value = (CG.state.bs?.model?.provider) || 'none';
+          if (CG.openSettings) CG.openSettings();
+          return;
+        }
+        try {
+          await api('/api/model/switch', { method: 'POST', body: JSON.stringify({ provider: value }) });
+          await CG.loadBootstrap();
+          toast(value === 'none' ? '已切换到检索摘要模式' : '已切换模型', 'ok');
+        } catch (err) {
+          toast(err.message, 'bad');
+        }
+        paintChat();
+      });
+    }
     $('#chat-retrieval').addEventListener('change', (event) => {
       chat.showRetrieval = event.target.checked;
       paintChat();

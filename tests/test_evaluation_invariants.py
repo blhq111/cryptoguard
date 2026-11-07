@@ -38,7 +38,12 @@ def build_artifacts(critical: bool = False, decision: str | None = None, uncited
                 {"claim_id": "C-3", "kind": "hypothesis", "text": "c", "evidence_ids": ["E-ONCHAIN_DATA"], "confidence": "low"},
             ]
         },
-        "risk_review": {"risks": risks, "human_escalation_required": critical},
+        "risk_review": {
+            "risks": risks,
+            "human_escalation_required": critical,
+            "assessment_status": "risks_found" if risks else "no_rule_breach",
+            "assessment_scope": "test fixture",
+        },
         "strategy": {
             "paper_decision": {"status": status, "real_order": False, "reason": "x"},
             "scenarios": [{"name": "base", "assumption": "a", "invalidation": "b", "simulated_max_position_pct": 0}],

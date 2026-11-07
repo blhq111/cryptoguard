@@ -8,14 +8,15 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import modelconfig
 from .chat import ChatService
 from .kb import KnowledgeBase
 from .memory import MemoryStore
-from .model import DeepSeekModel, ModelProvider, resolve_model_name
+from .model import DeepSeekModel, ModelProvider, OpenAICompatibleModel, resolve_model_name
 from .rsi import RecursiveImprover
 from .tools.web import WebSearchTool, deepseek_api_key
 
@@ -33,15 +34,62 @@ class Services:
     chat: ChatService
     model: ModelProvider | None
     web_enabled: bool
+    model_state: dict[str, Any] = field(default_factory=dict)
+
+
+def resolve_chat_model(repo: Any) -> tuple[ModelProvider | None, dict[str, Any]]:
+    """Build the chat model from saved settings, or return ``None`` explicitly.
+
+    ``None`` is a legitimate outcome, not an error: chat then answers
+    extractively. Returning a canned mock here would produce authoritative-looking
+    text unrelated to the retrieved evidence, which is why ``mock`` is treated the
+    same as ``none`` for chat.
+    """
+    root = Path(repo.path).parent
+    settings = modelconfig.load(repo, root)
+    state = modelconfig.status(repo, root)
+
+    if settings.provider in ("none", "mock"):
+        return None, state
+
+    key = modelconfig.api_key_for(settings, root)
+    if settings.provider == "deepseek":
+        if not key:
+            state["error"] = "已选择 DeepSeek，但没有可用的 API Key"
+            return None, state
+        return DeepSeekModel(
+            api_key=key,
+            model=resolve_model_name(settings.model or "deepseek-flash"),
+            base_url=settings.base_url or "https://api.deepseek.com",
+        ), state
+
+    if settings.provider == "bridge":
+        from .bridge import BridgeModel
+
+        if not os.environ.get("CRYPTOGUARD_BRIDGE_REPLAY") and not os.environ.get("CRYPTOGUARD_BRIDGE_DIR"):
+            state["error"] = "文件桥模式需要 CRYPTOGUARD_BRIDGE_DIR 或回放文件，当前未配置"
+            return None, state
+        return BridgeModel(
+            directory=os.environ.get("CRYPTOGUARD_BRIDGE_DIR", "/tmp/cg-bridge"),
+            replay_path=os.environ.get("CRYPTOGUARD_BRIDGE_REPLAY") or None,
+            label=settings.model or "workbuddy-bridge",
+        ), state
+
+    # openai-compatible and workbuddy share one wire protocol.
+    if not key:
+        state["error"] = f"已选择 {settings.provider}，但没有可用的 API Key"
+        return None, state
+    return OpenAICompatibleModel(
+        base_url=settings.base_url,
+        model=settings.model,
+        api_key=key,
+        estimated_cost_cny=settings.estimated_cost_cny,
+        name=settings.provider,
+    ), state
 
 
 def chat_model_from_env() -> ModelProvider | None:
-    """Chat uses a real model or nothing.
-
-    Returning a canned mock here would produce authoritative-looking text with no
-    relation to the retrieved evidence, so offline chat is explicitly extractive
-    instead of pretending to reason.
-    """
+    """Environment-only fallback, kept for headless callers and tests."""
     key = deepseek_api_key()
     if not key:
         return None
@@ -80,7 +128,11 @@ def build_services(repo: Any, model: ModelProvider | None = None, cases_path: Pa
     kb = KnowledgeBase(repo)
     memory = MemoryStore(repo)
     improver = RecursiveImprover(repo, kb, cases_path)
-    chosen = model if model is not None else chat_model_from_env()
+    model_state: dict[str, Any] = {}
+    if model is not None:
+        chosen, model_state = model, modelconfig.status(repo, Path(repo.path).parent)
+    else:
+        chosen, model_state = resolve_chat_model(repo)
     web_enabled = bool(deepseek_api_key())
 
     def retrieval_params() -> dict[str, Any]:
@@ -101,4 +153,7 @@ def build_services(repo: Any, model: ModelProvider | None = None, cases_path: Pa
         retrieval_params=retrieval_params,
         web_search=web_search if web_enabled else None,
     )
-    return Services(repo=repo, kb=kb, memory=memory, improver=improver, chat=chat, model=chosen, web_enabled=web_enabled)
+    return Services(
+        repo=repo, kb=kb, memory=memory, improver=improver, chat=chat,
+        model=chosen, web_enabled=web_enabled, model_state=model_state,
+    )

@@ -12,7 +12,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from . import modelconfig
 from .errors import BudgetExceeded, InvalidTransition, ValidationError
+from .model import PROVIDERS, SUPPORTED_PROVIDERS
 from .models import STAGE_ORDER, Budget, RunConfig, RunState
 from .orchestrator import Orchestrator, load_expectation
 from .services import Services, build_services, seed_knowledge_base
@@ -47,6 +49,23 @@ def services_for(db_path: str) -> Services:
     with _SERVICES_GUARD:
         _SERVICES[db_path] = built
     return built
+
+
+def invalidate_services(db_path: str) -> None:
+    """Drop the cached Services so the next call rebuilds with current settings.
+
+    Without this, saving a model configuration changed the stored settings but not
+    the ChatService already holding ``model=None``: the settings page said
+    "已保存", the connection test passed, and chat kept answering extractively.
+    Any change that affects how services are constructed must call this.
+    """
+    with _SERVICES_GUARD:
+        cached = _SERVICES.pop(db_path, None)
+    if cached is not None:
+        try:
+            cached.repo.close()
+        except Exception:  # noqa: BLE001 - closing a stale handle must never fail a request
+            pass
 
 
 def _lock_for(run_id: str) -> threading.Lock:
@@ -291,6 +310,26 @@ class Handler(BaseHTTPRequestHandler):
                     "memory": {"total": len(repo.list_memory())},
                     "chat": repo.chat_counts(),
                     "tools": Orchestrator(repo)._gateway(RunConfig(goal="inspect", fixture_path=DEFAULT_FIXTURE)).manifest(),
+                    # Providers are published, not hardcoded in the front end: a
+                    # provider accepted by the API but absent from this list is a
+                    # capability the user cannot reach, and one listed but rejected
+                    # is a button that always fails.
+                    "fixtures": [
+                        {"id": key, "label": label, "path": path}
+                        for key, (label, path) in FIXTURES.items()
+                    ],
+                    "run_defaults": {
+                        "max_steps": Budget.max_steps,
+                        "max_tool_calls": Budget.max_tool_calls,
+                        "max_model_calls": Budget.max_model_calls,
+                        "max_cost_cny": Budget.max_cost_cny,
+                        "timeout_seconds": Budget.timeout_seconds,
+                    },
+                    "model": modelconfig.status(repo, Path(self.db_path).parent),
+                    "providers": [
+                        {"id": key, "note": note, "usable": key != "deepseek" or bool(os.environ.get("DEEPSEEK_API_KEY"))}
+                        for key, note in PROVIDERS.items()
+                    ],
                     "system": {
                         "live_search": live_search_available(),
                         "real_trading": False,
@@ -301,6 +340,13 @@ class Handler(BaseHTTPRequestHandler):
                 })
             finally:
                 repo.close()
+        if path == "/api/model":
+            repo = self._repo()
+            try:
+                state = modelconfig.status(repo, Path(self.db_path).parent)
+            finally:
+                repo.close()
+            return self._json(200, {"ok": True, **state, "workbuddy": modelconfig.detected_workbuddy()})
         if path == "/api/audit":
             repo = self._repo()
             try:
@@ -313,6 +359,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {
                 "sessions": services.chat.list_sessions(),
                 "mode": "llm" if services.model is not None else "extractive",
+                "model": services.model_state,
                 "web_enabled": services.web_enabled,
                 "counts": services.repo.chat_counts(),
             })
@@ -358,6 +405,59 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_post(self, path: str) -> None:
         body = self._body()
+        if path == "/api/model":
+            repo = self._repo()
+            try:
+                settings = modelconfig.save(
+                    repo, Path(self.db_path).parent,
+                    provider=str(body.get("provider") or "none"),
+                    base_url=str(body.get("base_url") or ""),
+                    model=str(body.get("model") or ""),
+                    estimated_cost_cny=float(body.get("estimated_cost_cny") or 0.0),
+                    api_key=(str(body["api_key"]).strip() if body.get("api_key") else None),
+                )
+                state = modelconfig.status(repo, Path(self.db_path).parent)
+            finally:
+                repo.close()
+            invalidate_services(self.db_path)
+            return self._json(200, {
+                "ok": True, **state,
+                # The value itself is never returned; only where it went.
+                "saved_key_store": settings.key_store,
+            })
+        if path == "/api/model/profile/delete":
+            repo = self._repo()
+            try:
+                removed = modelconfig.remove_profile(repo, Path(self.db_path).parent, str(body.get("provider") or ""))
+                state = modelconfig.status(repo, Path(self.db_path).parent)
+            finally:
+                repo.close()
+            invalidate_services(self.db_path)
+            return self._json(200, {"ok": True, "removed": removed, **state})
+        if path == "/api/model/switch":
+            repo = self._repo()
+            try:
+                modelconfig.switch(repo, Path(self.db_path).parent, str(body.get("provider") or "none"))
+                state = modelconfig.status(repo, Path(self.db_path).parent)
+            finally:
+                repo.close()
+            invalidate_services(self.db_path)
+            return self._json(200, {"ok": True, **state})
+        if path == "/api/model/test":
+            repo = self._repo()
+            try:
+                provider = str(body.get("provider") or "none")
+                probe_settings = modelconfig.ModelSettings(
+                    provider=provider,
+                    base_url=str(body.get("base_url") or ""),
+                    model=str(body.get("model") or ""),
+                )
+                probe_settings.key_ref = f"{provider}:default"
+                candidate = str(body.get("api_key") or "").strip() or modelconfig.api_key_for(probe_settings, Path(self.db_path).parent)
+                result = modelconfig.probe(probe_settings, candidate)
+            finally:
+                repo.close()
+            return self._json(200, {"ok": True, **result})
         if path == "/api/runs":
             return self._create_run(body)
 
@@ -484,15 +584,15 @@ class Handler(BaseHTTPRequestHandler):
         if not goal:
             raise ValidationError("研究目标不能为空")
         fixture_key = str(body.get("fixture") or "aurora")
-        fixtures = {"aurora": DEFAULT_FIXTURE, "helios": HEALTHY_FIXTURE}
-        fixture = fixtures.get(fixture_key)
+        fixture = (FIXTURES.get(fixture_key) or (None, None))[1]
         if not fixture:
             raise ValidationError(f"未知夹具：{fixture_key}")
         provider = str(body.get("provider") or "mock")
-        if provider not in ("mock", "deepseek"):
-            raise ValidationError("provider 只能是 mock 或 deepseek")
+        if provider not in SUPPORTED_PROVIDERS:
+            raise ValidationError(f"provider 只能是 {', '.join(SUPPORTED_PROVIDERS)}")
         if provider == "deepseek" and not (os.environ.get("DEEPSEEK_API_KEY") or ""):
-            raise ValidationError("deepseek 引擎需要设置 DEEPSEEK_API_KEY；未配置时请使用 mock")
+            raise ValidationError("deepseek 引擎需要设置 DEEPSEEK_API_KEY；未配置时请使用 mock 或 bridge")
+        defaults = Budget()
         config = RunConfig(
             goal=goal,
             fixture_path=fixture,
@@ -502,11 +602,11 @@ class Handler(BaseHTTPRequestHandler):
             enable_live_data=bool(body.get("live_search")),
             auto_approve=False,
             budget=Budget(
-                max_steps=int(body.get("max_steps") or 20),
-                max_tool_calls=int(body.get("max_tool_calls") or 40),
-                max_model_calls=int(body.get("max_model_calls") or 20),
-                max_cost_cny=float(body.get("max_cost_cny") or 8.0),
-                timeout_seconds=int(body.get("timeout_seconds") or 120),
+                max_steps=int(body.get("max_steps") or defaults.max_steps),
+                max_tool_calls=int(body.get("max_tool_calls") or defaults.max_tool_calls),
+                max_model_calls=int(body.get("max_model_calls") or defaults.max_model_calls),
+                max_cost_cny=float(body.get("max_cost_cny") or defaults.max_cost_cny),
+                timeout_seconds=int(body.get("timeout_seconds") or defaults.timeout_seconds),
             ),
         )
         repo = self._repo()
@@ -522,6 +622,12 @@ def make_server(db_path: str, host: str = "127.0.0.1", port: int = 8787, verbose
     server = ThreadingHTTPServer((host, port), handler)
     server.daemon_threads = True
     return server
+
+
+FIXTURES: dict[str, tuple[str, str]] = {
+    "aurora": ("AuroraDAO（含 critical 权限风险）", DEFAULT_FIXTURE),
+    "helios": ("Helios Labs（无 critical 风险）", HEALTHY_FIXTURE),
+}
 
 
 def serve(db_path: str, host: str = "127.0.0.1", port: int = 8787, open_browser: bool = False) -> int:

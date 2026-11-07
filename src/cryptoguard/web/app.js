@@ -79,6 +79,35 @@ const DECISION_LABEL = {
 
 const state = { bs: null, run: null, audit: null, view: 'overview', tab: 'summary', filter: '', busy: false };
 
+/** 夹具列表与运行默认值同样来自后端，前端不再自带一份副本。 */
+function fixtureOptions() {
+  const fixtures = (state.bs && state.bs.fixtures) || [];
+  if (!fixtures.length) return '<option value="aurora">AuroraDAO</option>';
+  return fixtures.map((f) => `<option value="${f.id}">${f.label}</option>`).join('');
+}
+
+function runDefault(key) {
+  const defaults = (state.bs && state.bs.run_defaults) || {};
+  return defaults[key] !== undefined ? defaults[key] : '';
+}
+
+/**
+ * 模型引擎选项来自后端 /api/bootstrap 的 providers 字段。
+ * 前端不再自带一份清单：后端拒绝的 provider 不会出现在这里，
+ * 后端支持的也不会因为前端忘了加而不可达。
+ */
+function providerOptions() {
+  const providers = (state.bs && state.bs.providers) || [];
+  if (!providers.length) return '<option value="mock">Mock（离线确定性，零成本）</option>';
+  return providers
+    .map((p) => {
+      const label = p.id === 'mock' ? 'Mock（离线确定性，零成本）' : `${p.id} · ${p.note}`;
+      const disabled = p.usable === false ? ' disabled' : '';
+      return `<option value="${p.id}"${disabled}>${label}${p.usable === false ? '（未配置凭证）' : ''}</option>`;
+    })
+    .join('');
+}
+
 /* -------------------------------------------------------------------- api */
 async function api(path, options = {}) {
   const res = await fetch(path, {
@@ -178,8 +207,10 @@ async function loadAudit() {
 function setStatus(ok, detail) {
   const el = $('#rail-status');
   if (!el) return;
+  const model = state.bs?.model || {};
+  const mode = model.generative && model.usable ? `模型 ${esc(model.model || model.provider)}` : '检索摘要模式';
   el.innerHTML = ok
-    ? `<span class="dot completed"></span><span>已连接 · 数据模式 ${state.bs?.system?.live_search ? '含实时检索' : 'Mock'}</span>`
+    ? `<span class="dot completed"></span><span>已连接 · ${mode}</span>`
     : `<span class="dot failed"></span><span>${esc(detail || '连接失败')}</span>`;
 }
 
@@ -1112,21 +1143,19 @@ function openNewRun() {
         <div class="field">
           <label>数据夹具</label>
           <select id="f-fixture">
-            <option value="aurora">AuroraDAO（含 critical 权限风险）</option>
-            <option value="helios">Helios Labs（无 critical 风险）</option>
+            ${fixtureOptions()}
           </select>
         </div>
         <div class="field">
           <label>模型引擎</label>
           <select id="f-provider">
-            <option value="mock">Mock（离线确定性，零成本）</option>
-            <option value="deepseek">DeepSeek · deepseek-flash</option>
+            ${providerOptions()}
           </select>
         </div>
       </div>
       <div class="field-row">
-        <div class="field"><label>最大步数</label><input id="f-steps" type="number" value="20" min="1" max="200" /></div>
-        <div class="field"><label>成本上限（¥）</label><input id="f-cost" type="number" value="8" min="0" step="0.5" /></div>
+        <div class="field"><label>最大步数</label><input id="f-steps" type="number" value="${runDefault('max_steps')}" min="1" max="200" /></div>
+        <div class="field"><label>成本上限（¥）</label><input id="f-cost" type="number" value="${runDefault('max_cost_cny')}" min="0" step="0.5" /></div>
       </div>
       <label class="row" style="gap:7px;font-size:12px;color:var(--text-dim)">
         <input id="f-live" type="checkbox" ${liveOk ? '' : 'disabled'} />
@@ -1141,6 +1170,137 @@ function openNewRun() {
     </div>
   </div>`;
   setTimeout(() => $('#f-goal')?.focus(), 40);
+}
+
+/* ------------------------------------------------------------- settings */
+/**
+ * 模型配置面板。设计要点：
+ * - 密钥写入后永不回显，只显示"已保存到 Keychain / 文件 / 环境变量"；
+ * - 服务商列表来自后端 presets，前端不再维护第二份；
+ * - "测试连接"发一次真实请求，不做"保存即认为可用"的假设。
+ */
+function openSettings() {
+  const model = state.bs?.model || {};
+  const presets = model.presets || [];
+  const modal = $('#modal-root');
+  modal.hidden = false;
+  modal.innerHTML = `<div class="modal">
+    <div class="modal-head"><div><h2 style="font-size:14px">模型与设置</h2><div class="subtle">密钥保存在本机，不回传、不回显</div></div><button class="close-x" data-act="close-modal">×</button></div>
+    <div class="modal-body">
+      <div class="field">
+        <label>服务商</label>
+        <select id="s-provider">
+          ${presets.map((p) => `<option value="${p.id}" ${p.id === model.provider ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}
+        </select>
+        <div class="hint" id="s-note"></div>
+        <div class="row" style="margin-top:6px" id="s-profile-actions" hidden>
+          <button class="btn btn-sm btn-danger" data-act="delete-profile">删除此服务商的配置与密钥</button>
+        </div>
+      </div>
+      <div class="field-row">
+        <div class="field"><label>API 端点</label><input id="s-base" placeholder="https://api.deepseek.com" value="${esc(model.base_url || '')}" /></div>
+        <div class="field"><label>模型名</label><input id="s-model" placeholder="deepseek-flash" value="${esc(model.model || '')}" /></div>
+      </div>
+      <div class="field">
+        <label>API Key ${model.key_present ? `<span class="chip ok" style="margin-left:6px">已保存（${esc(model.key_store)}）</span>` : '<span class="chip mute" style="margin-left:6px">未配置</span>'}</label>
+        <input id="s-key" type="password" placeholder="${model.key_present ? '留空表示不修改' : '粘贴密钥，仅本机保存'}" autocomplete="off" />
+      </div>
+      <div class="field">
+        <label>单次成本估计（¥）</label>
+        <input id="s-cost" type="number" min="0" step="0.01" value="${model.estimated_cost_cny ?? 0.02}" />
+        <div class="hint">用于预算准入的保守上界；未知价格时按此值计。</div>
+      </div>
+      <div class="banner" id="s-result" hidden></div>
+      <div class="banner warn" style="margin-top:4px"><div>本机不存明文密钥于数据库：优先写入 macOS Keychain，不可用时降级为 0600 文件存储。</div></div>
+      <div class="hint" id="s-error"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" data-act="test-model">测试连接</button>
+      <button class="btn" data-act="close-modal">取消</button>
+      <button class="btn btn-primary" data-act="save-settings">保存</button>
+    </div>
+  </div>`;
+  const sync = () => {
+    const id = $('#s-provider').value;
+    const preset = presets.find((p) => p.id === id) || {};
+    $('#s-note').textContent = preset.note || '';
+    const profiles = state.bs?.model?.profiles || [];
+    const hasProfile = profiles.some((p) => p.provider === id);
+    const actions = $('#s-profile-actions');
+    if (actions) actions.hidden = !hasProfile;
+    if (!$('#s-base').value) $('#s-base').value = preset.base_url || '';
+    if (!$('#s-model').value) $('#s-model').value = preset.model || '';
+  };
+  $('#s-provider').addEventListener('change', () => {
+    const preset = presets.find((p) => p.id === $('#s-provider').value) || {};
+    $('#s-base').value = preset.base_url || '';
+    $('#s-model').value = preset.model || '';
+    sync();
+  });
+  sync();
+}
+
+function settingsPayload() {
+  return {
+    provider: $('#s-provider').value,
+    base_url: $('#s-base').value.trim(),
+    model: $('#s-model').value.trim(),
+    estimated_cost_cny: parseFloat($('#s-cost').value || '0'),
+    api_key: $('#s-key').value.trim() || undefined,
+  };
+}
+
+function showModelResult(ok, text) {
+  const box = $('#s-result');
+  box.hidden = false;
+  box.className = `banner ${ok ? 'ok' : 'bad'}`;
+  box.innerHTML = `<div>${esc(text)}</div>`;
+}
+
+async function testModel() {
+  const box = $('#s-result');
+  box.hidden = false;
+  box.className = 'banner';
+  box.textContent = '正在测试…';
+  try {
+    const res = await api('/api/model/test', { method: 'POST', body: JSON.stringify(settingsPayload()) });
+    const detail = res.detail || (res.ok ? '可用' : '不可用');
+    const models = (res.models || []).slice(0, 6).join(', ');
+    showModelResult(Boolean(res.ok), res.ok ? `${detail}${models ? '｜模型：' + models : ''}` : detail);
+  } catch (err) {
+    showModelResult(false, err.message || String(err));
+  }
+}
+
+async function deleteProfile() {
+  const provider = $('#s-provider').value;
+  if (!provider || provider === 'none') return;
+  if (!confirm('删除该服务商的端点配置与已保存密钥？此操作不可撤销。')) return;
+  try {
+    await api('/api/model/profile/delete', { method: 'POST', body: JSON.stringify({ provider }) });
+    closeModal();
+    toast('已删除该服务商配置', 'ok');
+    await loadBootstrap();
+    renderView();
+  } catch (err) {
+    const box = $('#s-error');
+    if (box) box.textContent = err.message || String(err);
+  }
+}
+
+async function saveSettings() {
+  const err = $('#s-error');
+  err.textContent = '';
+  try {
+    const res = await api('/api/model', { method: 'POST', body: JSON.stringify(settingsPayload()) });
+    const where = { keychain: 'macOS Keychain', file: '本地加密文件（0600）', env: '环境变量', none: '未保存' };
+    closeModal();
+    toast(`已保存：${res.label}${res.key_present ? ' · 密钥在' + (where[res.saved_key_store] || res.saved_key_store) : ''}`, 'ok');
+    await loadBootstrap();
+    renderView();
+  } catch (e) {
+    err.textContent = e.message || String(e);
+  }
 }
 
 function closeModal() {
@@ -1174,7 +1334,16 @@ async function submitNewRun() {
 
 /* ---------------------------------------------------------------- actions */
 document.addEventListener('click', async (event) => {
-  const el = event.target.closest('[data-act], [data-view]');
+  // `button[data-view]` — not `[data-view]`.
+  //
+  // `document.body.dataset.view` is set on every navigation so CSS can style
+  // `body[data-view="chat"]`. With a bare `[data-view]` selector, `closest()` from
+  // ANY element that is not a `[data-act]` control walks up to <body>, reads
+  // `data-view="chat"`, and calls `go('#/chat')` — a full re-render. Clicking the
+  // chat textarea therefore destroyed it before the caret ever landed, so a second
+  // question could not be typed. Restricting the match to real nav buttons keeps
+  // the declarative sidebar working without turning every click into navigation.
+  const el = event.target.closest('[data-act], button[data-view]');
   if (!el) return;
   const act = el.dataset.act;
 
@@ -1190,6 +1359,10 @@ document.addEventListener('click', async (event) => {
   }
 
   if (act === 'new-run') return openNewRun();
+  if (act === 'settings') return openSettings();
+  if (act === 'test-model') return testModel();
+  if (act === 'delete-profile') return deleteProfile();
+  if (act === 'save-settings') return saveSettings();
   if (act === 'close-modal') return closeModal();
   if (act === 'submit-new') { event.preventDefault(); return submitNewRun(); }
   if (act === 'go') return go(el.dataset.href);
@@ -1290,7 +1463,7 @@ function scheduleRefresh() {
 /* ------------------------------------------------------------------- boot */
 window.CG = {
   api, esc, num, fmtInt, fmtCny, fmtPct, fmtMs, fmtTime, relTime, toast, go, state,
-  pageHead, kpi, stateChip, payloadSummary,
+  pageHead, kpi, stateChip, payloadSummary, openSettings,
   renderRail, loadBootstrap, reload: () => loadBootstrap().then(renderRail),
 };
 

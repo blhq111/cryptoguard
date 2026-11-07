@@ -7,7 +7,14 @@ name = "cryptoguard"
 version = "0.2.0"
 description = "Local-first, auditable multi-agent crypto research, risk review and a local supervision console"
 requires-python = ">=3.11"
+# Runtime is intentionally dependency-free: the whole system (including the
+# console and the offline gate) runs on the standard library alone.
 dependencies = []
+
+[project.optional-dependencies]
+# The canonical test entry point is `python3 -m unittest discover -s tests`.
+# pytest is optional; install it only if you prefer its runner.
+dev = ["pytest>=8.0"]
 
 [project.scripts]
 cryptoguard = "cryptoguard.cli:main"
