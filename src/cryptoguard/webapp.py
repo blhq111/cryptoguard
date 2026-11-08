@@ -19,7 +19,7 @@ from .models import STAGE_ORDER, Budget, RunConfig, RunState
 from .orchestrator import Orchestrator, load_expectation
 from .services import Services, build_services, seed_knowledge_base
 from .storage import Repository
-from .tools import live_search_available
+from .tools import ALL_LIVE_SOURCES, live_search_available
 
 WEB_ROOT = Path(__file__).resolve().parent / "web"
 ROOT = Path(__file__).resolve().parents[2]
@@ -593,13 +593,24 @@ class Handler(BaseHTTPRequestHandler):
         if provider == "deepseek" and not (os.environ.get("DEEPSEEK_API_KEY") or ""):
             raise ValidationError("deepseek 引擎需要设置 DEEPSEEK_API_KEY；未配置时请使用 mock 或 bridge")
         defaults = Budget()
+        # The console's "live data" switch now enables the credential-free
+        # public adapters too, not only paid DeepSeek search. Callers may narrow
+        # the set explicitly; unknown names are refused by build_live_tools.
+        live_on = bool(body.get("live_search"))
+        requested = body.get("live_sources")
+        if isinstance(requested, (list, tuple)):
+            live_sources = tuple(str(item) for item in requested)
+        else:
+            live_sources = ALL_LIVE_SOURCES if live_on else ()
         config = RunConfig(
             goal=goal,
             fixture_path=fixture,
             report_dir=str(ROOT / "reports"),
             model_provider=provider,
             model_name=str(body.get("model") or "deepseek-flash"),
-            enable_live_data=bool(body.get("live_search")),
+            enable_live_data=live_on,
+            live_sources=live_sources,
+            live_mode="live",
             auto_approve=False,
             budget=Budget(
                 max_steps=int(body.get("max_steps") or defaults.max_steps),

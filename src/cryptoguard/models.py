@@ -96,6 +96,11 @@ class RunConfig:
     symbol: str = ""
     auto_approve: bool = False
     enable_live_data: bool = False
+    # Public, credential-free structured sources. Empty means "no live data at
+    # all"; the orchestrator only fills this when enable_live_data is True.
+    live_sources: tuple[str, ...] = ()
+    # "live" = real HTTP, "replay" = recorded transcript (always labelled replay).
+    live_mode: str = "live"
     # Opt-in: let the model choose tools inside the bounded, whitelisted loop.
     # Default False keeps the deterministic pipeline as the regression baseline.
     agent_loop: bool = False

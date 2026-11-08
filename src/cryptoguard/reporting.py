@@ -9,8 +9,63 @@ from typing import Any
 
 from .security import redact
 
-MODE_LABEL = {"mock": "Mock / 静态虚构夹具", "live": "实时公开数据", "mixed": "混合（含 Mock 与实时）"}
+MODE_LABEL = {"mock": "Mock / 静态虚构夹具", "live": "实时公开数据", "replay": "录制回放快照（非实时）", "mixed": "混合（含 Mock 与实时）"}
 SKIPPED = "（本阶段未在批准计划中，未执行）"
+
+
+def _mode_label(modes: list[str]) -> str:
+    key = "/".join(modes)
+    if key in MODE_LABEL:
+        return MODE_LABEL[key]
+    if len(modes) > 1:
+        parts = [MODE_LABEL.get(mode, mode) for mode in modes]
+        return "混合（" + " + ".join(parts) + "）"
+    return MODE_LABEL.get(key, key)
+
+
+def _live_section(data: dict[str, Any]) -> list[str]:
+    """Render provenance for every live source, including the ones that failed."""
+    live = data.get("live_data") or {}
+    if not live.get("enabled"):
+        return [
+            "### 实时数据源", "",
+            "本次运行**未启用实时数据源**（默认关闭）。价格、链上、项目事实与风险事件均为静态虚构夹具，"
+            "不可用于真实世界判断。启用方式见运行指南。", "",
+        ]
+    lines = [
+        "### 实时数据源（只读，不可信外部输入）", "",
+        f"> {live['disclaimer']}", "",
+        "| 来源 | 模式 | 观测时间 | 抓取时间 | 陈旧 | 质量标记 | 口径 |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for item in live["sources"]:
+        freshness = item.get("freshness") or {}
+        flags = ", ".join(item.get("quality_flags") or []) or "无"
+        lines.append(
+            f"| {item['source_name']} | `{item['mode']}` | {item['observed_at']} | "
+            f"{item['fetched_at']} | {'是' if freshness.get('stale') else '否'} | {flags} | {item['scope']} |"
+        )
+    lines += ["", f"- 来源可用性：{len(live['sources'])} 项成功，{len(live['unavailable'])} 项不可用。"]
+    for item in live["unavailable"]:
+        lines.append(f"- 未纳入证据：`{item['tool']}` — {item['error']}（不以 Mock 冒充实时）")
+    conflicts = live.get("cross_source_conflicts") or []
+    if conflicts:
+        lines += ["", "**跨源冲突（并列展示，未取平均、未静默择一）**", "",
+                  "| 字段 | 来源 | 取值 | 偏差 | 阈值 | 处置 |", "|---|---|---|---|---|---|"]
+        for conflict in conflicts:
+            lines.append(
+                f"| {conflict['field']} | {' vs '.join(conflict['sources'])} | "
+                f"{' / '.join(str(v) for v in conflict['values'])} | {conflict['divergence_pct']}% | "
+                f"{conflict['threshold_pct']}% | {conflict['handling']} |"
+            )
+    else:
+        lines += ["", f"- 跨源价格校验：未检出超过声明阈值的冲突；单一来源时标注为「未交叉验证」。"]
+    lines += [
+        "",
+        "> **风险提示**：永续合约、资金费率与杠杆可能造成快速或全部损失；链级统计与研究标的的基本面无关；"
+        "新闻标题未经核实，仅作事件线索。以上数据均为不可信外部输入，已在进入模型前标注与隔离。", "",
+    ]
+    return lines
 
 
 def render_report(run_id: str, goal: str, artifacts: dict[str, Any]) -> str:
@@ -43,16 +98,22 @@ def render_report(run_id: str, goal: str, artifacts: dict[str, Any]) -> str:
         }.items() if flag
     ]
     search = data.get("web_search", {})
+    live_sources = (data.get("live_data") or {}).get("sources") or []
+    observed = [item["observed_at"] for item in live_sources if item.get("observed_at")]
     lines = [
         f"# {symbol} 多 Agent 研究与风险审查报告", "",
         f"- **Run ID**：`{run_id}`",
         f"- **研究目标**：{redact(goal)}",
-        f"- **数据模式**：{MODE_LABEL.get('/'.join(modes), '/'.join(modes))}",
-        f"- **数据截止时间**：{data['market_data']['observed_at']}",
+        f"- **数据模式**：{_mode_label(modes)}",
+        f"- **夹具数据口径时间**：{data['market_data']['observed_at']}（静态虚构值，**不是当前市场时间**）",
         f"- **外部检索**：{search.get('mode', 'n/a')}，{search.get('count', 0)} 条结果，查询 `{search.get('query')}`",
         f"- **已批准计划**：{' → '.join(plan) if plan else '未记录（历史运行按全流程执行）'}",
-        "- **重要边界**：本报告不是实时行情、投资建议或收益承诺；系统没有真实交易能力。", "",
+        "- **重要边界**：本报告可含只读的第三方公开数据快照，但不构成实时行情服务、投资建议或收益承诺；"
+        "系统没有真实交易能力。", "",
     ]
+    if observed:
+        lines.insert(6, f"- **实时数据观测范围**：{min(observed)} ~ {max(observed)}"
+                        f"（模式 {'/'.join(sorted({item['mode'] for item in live_sources}))}；各源时间见 §2）")
     skipped = [
         stage for stage, present in {
             "due_diligence": diligence, "risk_review": risks,
@@ -76,9 +137,10 @@ def render_report(run_id: str, goal: str, artifacts: dict[str, Any]) -> str:
         f"- 市场数据来源：`{data['market_data']['source']}`；统计时间：{data['market_data']['observed_at']}。",
         f"- 链上数据来源：`{data['onchain_data']['source']}`；统计时间：{data['onchain_data']['observed_at']}。",
         f"- 证据模式集合：{', '.join(modes)}；证据条数：{len(data.get('evidence', []))}。",
-        "- 信息缺口：" + "；".join(data["quality"]["missing"]) + "。", "",
-        "### 主张分类", "",
+        "- 信息缺口：" + "；".join(redact(item) for item in data["quality"]["missing"]) + "。", "",
     ]
+    lines += _live_section(data)
+    lines += ["### 主张分类", ""]
 
     if diligence:
         lines += ["| ID | 类型 | 主张 | 证据 | 置信度 |", "|---|---|---|---|---|"]

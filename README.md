@@ -14,6 +14,8 @@
 - **递归自我改进（RSI）**：改进检索策略，评估器与安全内核冻结，只有指标提升且无子指标退化才采纳，可回滚。
 - **确定性规则是底线，模型是增量**：规则命中的风险永远计算；模型输出必须带可解析的 evidence_id，否则被丢弃并计数。
 - 九个统一工具：行情、链上、项目事实、代币经济学、风险事件、本地检索、回测、**DeepSeek 网页搜索/抓取**（可离线降级）。
+- **三类免密钥实时只读数据源**（`--enable-live-data`，默认关闭）：新闻 RSS 4 家、Blockchair 链级统计、OKX 永续合约 + CoinGecko 跨源价格校验；统一信封带来源/观测时间/新鲜度/口径/质量标记，冲突并列不取平均，源故障记显式缺口，**不以 Mock 冒充实时**。
+- **录制回放**（`--live-replay`）：16 个真实端点响应可离线重放，恒标 `mode=replay`，使实时链路在 CI 与无凭证环境下可复现。
 - **DeepSeek `deepseek-flash`（V4.1-Flash）引擎**：真实 token 计量、人民币成本、JSON 修复重试、失败显式降级。
 - SQLite 状态、版本化产物、检查点、审批、工具审计、事件回放与故障恢复；v1→v2 迁移阶梯。
 - 步数、墙钟、工具调用、模型调用、token 与成本六类预算；**跨 resume 累计，不可绕过**。
@@ -52,13 +54,23 @@ open dist/CryptoGuard.app
 
 PYTHONPATH=src python3 scripts/acceptance.py             # 交付级验收：8 层一次跑完
 PYTHONPATH=src python3 scripts/acceptance.py --offline    # 不注入模型配置、不发起真实请求
-PYTHONPATH=src python3 scripts/check.py                  # 零依赖离线门禁：12 项
+PYTHONPATH=src python3 scripts/check.py                  # 零依赖离线门禁：14 项
 PYTHONPATH=src python3 scripts/ab_agents.py              # 三臂对照实验
+
+# 实时公开数据（免密钥，默认关闭；不加开关则完全离线）
+PYTHONPATH=src python3 -m cryptoguard demo --enable-live-data
+PYTHONPATH=src python3 -m cryptoguard demo --enable-live-data --live-replay   # 离线回放
+PYTHONPATH=src python3 -m cryptoguard live --limit 5                         # 直接查询实时快照
+PYTHONPATH=src python3 -m cryptoguard live --live-replay --limit 5            # 离线快照查询
+PYTHONPATH=src python3 -m cryptoguard tools --enable-live-data                # 查看工具清单
+PYTHONPATH=src python3 scripts/record_live.py                                # 刷新回放夹具
 ```
 
 验收覆盖单元测试、CLI、HTTP API、桥接降级、浏览器交互（8 视图 / 3 弹窗 / 全部输入框）、界面完整对话、以及真实模型的知识库内外问答。结果写入 `reports/acceptance.json`：三种状态 `PASS / FAIL / SKIP` 分开，`passed` 表示无失败，`fully_verified` 表示**既无失败也无跳过**；缺浏览器工具或缺凭证记 SKIP 而非 FAIL，`--require-live` 可将 SKIP 提升为 FAIL 用于交付前门禁。
 
-`scripts/check.py` 是 CI / 干净克隆的主入口：只依赖标准库，依次跑编译、单测、黄金评估、三套端到端、安全内核断言、离线 demo、工具选择循环与对照实验，结果写入 `reports/check.json`。
+`scripts/check.py` 是 CI / 干净克隆的主入口：只依赖标准库，依次跑编译、单测、黄金评估、三套端到端、安全内核断言、离线 demo、工具选择循环、对照实验与实时数据回放，共 14 项，结果写入 `reports/check.json`。
+
+**实时数据边界（务必阅读）**：接入的是**市场上下文层**——行业新闻、BTC/ETH 链级统计、主流永续合约与跨源价格。研究标的（AUR / HLT）的价格、解锁、持币集中度、合约权限与治理事实**仍是虚构夹具**；报告头部把"夹具数据口径时间"与"实时数据观测范围"分列，避免混淆。设计与实测见 `docs/17-live-data-sources.md`。
 
 界面：概览 · **对话** · **资料库** · 研究运行 · **记忆** · **自我改进** · 工具与权限 · 审计回放。
 
@@ -132,7 +144,7 @@ python3 -m cryptoguard show <run_id>        # 状态 + 产物清单
 python3 -m cryptoguard replay <run_id>      # 事件、工具调用、审批
 python3 -m cryptoguard tools                # 工具清单（模式/只读/模拟/网络）
 python3 -m cryptoguard evaluate             # 黄金套件 v2：5 个用例
-python3 -m unittest discover -s tests -v    # 230 项测试（主测试入口）
+python3 -m unittest discover -s tests -v    # 251 项测试（主测试入口）
 ```
 
 项目运行时零第三方依赖，测试主入口是标准库 `unittest`。若偏好 pytest，先 `pip install -e '.[dev]'`（可选开发依赖），再运行 `pytest`；`pyproject.toml` 的 pytest 配置只是兼容项，不是必需入口。
@@ -149,6 +161,7 @@ python3 -m unittest discover -s tests -v    # 230 项测试（主测试入口）
 | `src/cryptoguard/tools/base.py` | 工具注册、Schema、权限、超时、重试、缓存、审计、**持久化预算计数** |
 | `src/cryptoguard/tools/mock.py` | 7 个夹具工具，统一符号契约 |
 | `src/cryptoguard/tools/web.py` | DeepSeek Search / Fetch（含离线同契约 Mock） |
+| `src/cryptoguard/tools/live.py` | **实时只读适配层**：统一信封、URL 白名单、限流/超时/重试/缓存、新闻/链上/衍生品、跨源冲突、replay |
 | `src/cryptoguard/model.py` | 模型接口、`deepseek-flash` 适配器、token 计量与人民币定价 |
 | `src/cryptoguard/storage.py` | SQLite 迁移阶梯、Run/产物/事件/工具/审批、聚合查询 |
 | `src/cryptoguard/evaluation.py` | 不变量检查 + 黄金用例期望 + 交付检查 |
@@ -161,11 +174,13 @@ python3 -m unittest discover -s tests -v    # 230 项测试（主测试入口）
 | `src/cryptoguard/rsi.py` | 递归自我改进：基因组、算子权重、冻结评估、采纳与回滚 |
 | `src/cryptoguard/services.py` | 组合根：把上面四者装配成一套服务 |
 | `src/cryptoguard/web/` | 前端（原生 HTML/CSS/JS + 手写 SVG，无 CDN） |
-| `scripts/check.py` | 零依赖离线门禁（12 项），CI / 干净克隆主入口 |
+| `scripts/check.py` | 零依赖离线门禁（14 项），CI / 干净克隆主入口 |
 | `scripts/acceptance.py` | 交付级 8 层验收，PASS/FAIL/SKIP 三态 |
 | `scripts/ab_agents.py` | 三臂对照实验（质量/调用数/时延/成本） |
-| `examples/` | 虚构夹具、黄金研究用例、`kb_seed.json`、`rag_eval.json` |
-| `tests/` | 230 项：不变量、预算、恢复、安全、DeepSeek 适配器、控制台 API、知识库、问答、RSI、外壳契约、验收契约、工具循环、人工计划、对照实验 |
+| `scripts/record_live.py` | 从真实公开端点录制回放夹具 |
+| `examples/live_replay.json` | 16 个真实响应快照（离线回放用，恒标 `replay`） |
+| `examples/` | 虚构夹具、黄金研究用例、`kb_seed.json`、`rag_eval.json`、实时回放快照 |
+| `tests/` | 251 项：不变量、预算、恢复、安全、DeepSeek 适配器、控制台 API、知识库、问答、RSI、外壳契约、验收契约、工具循环、人工计划、对照实验、实时数据源契约 |
 
 完整调用链：
 
@@ -216,10 +231,11 @@ evaluate_workflow（不变量 + 声明期望）──► render_report（原子�
 14. `docs/14-desktop-and-model-config.md`：对话意图分流、模型服务商配置与密钥存储、本地 WorkBuddy 接入范围、macOS 应用打包。
 15. `docs/15-goals-and-gap-analysis.md`：**目标声明与差距分析（v0.5）**——实测基线、"测试不能通过"的根因、差距矩阵、本轮范围与验收判据。
 16. `docs/16-iteration-report.md`：本轮交付与验证报告，含关键决策、工程陷阱、能力清单、动手练习与下一阶段方向。
+17. `docs/17-live-data-sources.md`：**实时只读数据源接入**——可达性实测、统一信封、口径与跨源冲突、降级矩阵、安全合规、验证结果与教学。
 
 ## 当前边界
 
-- 真实数据只有 DeepSeek 搜索/抓取一路，且默认关闭；行情、链上与项目事实仍为虚构夹具。
+- 真实数据包含免密钥公开源（新闻 / 链级统计 / 主流永续与聚合价）与需密钥的 DeepSeek 搜索，全部默认关闭；**研究标的的基本面、代币经济学、持币集中度与合约权限仍为虚构夹具**，详见 `docs/17` §0 与 §8.5。
 - 检索是**词法**（BM25），没有向量嵌入，同义改写召回不到；规模上限约 1 万切块。
 - RSI 只改进检索策略（6 个基因），不改提示词、工具或模型权重；评估只看检索与拒答，不看答案文采。
 - 工具选择循环（I1-1）已在 `collect` 阶段实现但**默认关闭**，尚未扩展到尽调/风险角色的自主取证；对照实验（I1-5）目前只有确定性 Mock 下的结构性口径，**真实模型的质量增益仍未测量**，不得据现有结果宣称"多 Agent 更优"。

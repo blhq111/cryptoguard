@@ -18,7 +18,9 @@ CORE_ARTIFACTS = (
 )
 CLAIM_KINDS = {"fact", "inference", "hypothesis", "opinion"}
 SEVERITIES = {"low", "medium", "high", "critical"}
-EVIDENCE_MODES = {"mock", "live", "mixed"}
+# ``replay`` is a recorded live transcript: real observations, but historical.
+# It is a distinct mode so a replayed run can never be reported as fresh.
+EVIDENCE_MODES = {"mock", "live", "mixed", "replay"}
 EVIDENCE_REQUIRED_KINDS = {"fact", "inference"}
 BLOCKED = "BLOCKED_PENDING_HUMAN_RISK_REVIEW"
 ELIGIBLE = "ELIGIBLE_FOR_LIMITED_SIMULATION"

@@ -31,7 +31,11 @@ def parser() -> argparse.ArgumentParser:
     common.add_argument("--db", default=argparse.SUPPRESS, help="SQLite path")
     common.add_argument("--model-provider", default=os.environ.get("CRYPTOGUARD_MODEL_PROVIDER", "mock"), choices=list(SUPPORTED_PROVIDERS), help=f"模型通道：{PROVIDERS}")
     common.add_argument("--model", default=os.environ.get("DEEPSEEK_MODEL", "deepseek-flash"), help="Model id, e.g. deepseek-flash (ds-4.1-flash)")
-    common.add_argument("--enable-live-data", action="store_true", help="Use DeepSeek Search for external evidence (requires DEEPSEEK_API_KEY)")
+    common.add_argument("--enable-live-data", action="store_true", help="Enable read-only public live sources; DeepSeek Search additionally needs DEEPSEEK_API_KEY")
+    common.add_argument("--live-sources", default="news,onchain,derivatives",
+                        help="Comma-separated public sources: news,onchain,derivatives")
+    common.add_argument("--live-replay", action="store_true",
+                        help="Use the recorded transcript instead of the network (always labelled mode=replay)")
 
     for name in ("demo", "run"):
         cmd = sub.add_parser(name, parents=[common], help="Create and execute a research workflow")
@@ -72,6 +76,8 @@ def parser() -> argparse.ArgumentParser:
 
     sub.add_parser("list", parents=[common])
     sub.add_parser("tools", parents=[common])
+    live = sub.add_parser("live", parents=[common], help="Query the read-only public live sources as a snapshot (no Run is created)")
+    live.add_argument("--limit", type=int, default=5, help="Maximum news headlines to return")
     sub.add_parser("evaluate", parents=[common], help="Run offline golden acceptance checks and save JSON results")
 
     serve = sub.add_parser("serve", parents=[common], help="Start the local read-only research console")
@@ -101,6 +107,50 @@ def main(argv: list[str] | None = None) -> int:
         from .webapp import serve as serve_app
 
         return serve_app(_resolve_db(args), args.host, args.port, args.open)
+    if args.command == "live":
+        # A direct snapshot query: no Run, no database, no audit row. Workflow
+        # research still goes through demo/run --enable-live-data, where every
+        # call is gated and recorded. The distinction is stated in the output.
+        from .tools import build_live_tools
+
+        sources = tuple(part.strip() for part in args.live_sources.split(",") if part.strip())
+        mode = "replay" if args.live_replay else "live"
+        try:
+            tools = build_live_tools(sources, mode)
+        except Exception as exc:  # noqa: BLE001 - surface the refusal as JSON
+            print(json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False))
+            return 1
+        data: dict[str, object] = {}
+        result: dict[str, object] = {
+            "ok": True,
+            "mode": mode,
+            "sources_requested": list(sources),
+            "note": "只读快照查询：不创建 Run、不写入审计、不产生研究结论。完整可审计的研究流程请使用 demo/run --enable-live-data。",
+            "data": data,
+        }
+        for tool in tools:
+            params = {"limit": max(1, min(20, args.limit))} if tool.spec.name == "live_news" else {}
+            try:
+                env = tool.execute(params)
+                entry: dict[str, object] = {
+                    "ok": True,
+                    **{key: env[key] for key in ("source", "source_name", "mode", "observed_at",
+                                                 "fetched_at", "freshness", "quality_flags",
+                                                 "scope", "units", "disclaimer")},
+                    "data": env["data"],
+                }
+                if tool.spec.name == "live_derivatives":
+                    entry["metrics"] = env["metrics"]
+                    entry["risk_note"] = env["risk_note"]
+                if tool.spec.name == "live_news":
+                    entry["feeds_ok"] = env["feeds_ok"]
+                    entry["feeds_total"] = env["feeds_total"]
+                data[tool.spec.name] = entry
+            except Exception as exc:  # noqa: BLE001 - one dead source must not hide the others
+                data[tool.spec.name] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+                result["ok"] = False
+        print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
+        return 0 if result["ok"] else 1
     repo = Repository(_resolve_db(args))
     orchestrator = Orchestrator(repo)
     # A failed run is still a *resumable* run. Tracking its id lets the error
@@ -124,6 +174,9 @@ def main(argv: list[str] | None = None) -> int:
                 symbol=args.symbol,
                 auto_approve=args.auto_approve,
                 enable_live_data=args.enable_live_data,
+                live_sources=(tuple(part.strip() for part in args.live_sources.split(",") if part.strip())
+                              if args.enable_live_data else ()),
+                live_mode="replay" if getattr(args, "live_replay", False) else "live",
                 agent_loop=bool(getattr(args, "agent_loop", False)),
                 plan_steps=tuple(part.strip() for part in args.plan_steps.split(",") if part.strip()),
                 fail_tool_once=args.fail_tool_once,
@@ -160,7 +213,18 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(redact(orchestrator.replay(args.run_id)), ensure_ascii=False, indent=2))
             return 0
         if args.command == "tools":
-            config = RunConfig(goal="inspect", fixture_path=DEFAULT_FIXTURE, enable_live_data=args.enable_live_data)
+            # Inspecting the manifest must not itself hit the network: replay
+            # mode registers the same adapters with an offline spec.
+            from .tools import ALL_LIVE_SOURCES
+
+            sources = (tuple(part.strip() for part in args.live_sources.split(",") if part.strip())
+                       if args.enable_live_data else ()) or (ALL_LIVE_SOURCES if args.enable_live_data else ())
+            config = RunConfig(
+                goal="inspect", fixture_path=DEFAULT_FIXTURE,
+                enable_live_data=args.enable_live_data,
+                live_sources=sources,
+                live_mode="replay",
+            )
             print(json.dumps(orchestrator._gateway(config).manifest(), ensure_ascii=False, indent=2))
             return 0
         if args.command == "evaluate":

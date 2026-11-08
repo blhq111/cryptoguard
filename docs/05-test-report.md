@@ -1,13 +1,15 @@
 # CryptoGuard 测试报告
 
-## 0. 当前状态（v0.5，2026-11-07，本节为最新事实）
+## 0. 当前状态（v0.6，2026-11-08，本节为最新事实）
 
 > 下方 §1–§5 是 **v0.2（2026-10-25）的历史存档**，其中 "109 项" 等数字仅代表当时基线，不代表当前状态。保留原文是为了可追溯，不做静默改写。
 
 | 命令 | 实际结果 |
 |---|---|
-| `PYTHONPATH=src python3 -m unittest discover -s tests -q` | `Ran 230 tests`，`OK`，14.6s |
-| `PYTHONPATH=src python3 scripts/check.py` | 12/12 通过，22.9s，`reports/check.json` |
+| `PYTHONPATH=src python3 -m unittest discover -s tests -q` | `Ran 251 tests`，`OK` |
+| `PYTHONPATH=src python3 scripts/check.py` | 14/14 通过（含实时数据回放链路），`reports/check.json` |
+| `PYTHONPATH=src python3 -m cryptoguard demo --enable-live-data --live-replay` | `COMPLETED`，8 条 `LIVE-*` 证据，评估通过 |
+| `PYTHONPATH=src python3 -m cryptoguard demo --enable-live-data` | `COMPLETED`，`modes=['live','mock']`，真实 OKX/CoinGecko/Blockchair/RSS 数据 |
 | `PYTHONPATH=src python3 scripts/acceptance.py` | 8/8，`passed=true`，`fully_verified=true` |
 | `PYTHONPATH=src python3 scripts/acceptance.py --offline` | 6 PASS / 2 SKIP / 0 FAIL，`passed=true`，`fully_verified=false` |
 | `PYTHONPATH=src python3 scripts/acceptance.py --offline --require-live` | 4 FAIL（SKIP 被提升），退出码 1 |
@@ -15,7 +17,9 @@
 | `PYTHONPATH=src python3 scripts/ab_agents.py` | 三臂 COMPLETED，`NO_MEASURABLE_QUALITY_GAIN_UNDER_MOCK` |
 | `python3 -m pytest -q` | **不可用**（`No module named pytest`）；主入口是 unittest，pytest 为可选 dev 依赖 |
 
-较 v0.2 新增 36 项测试，分组如下：
+v0.6 相对 v0.5 新增 `test_live_data.py`（21 项）：统一信封、回放不冒充实时、新鲜度、URL 白名单与 SSRF 防护、跨源冲突、注入检测、部分/全部源失败、默认不注册、直接查询命令、端到端回放与源故障降级。累计 251 项。
+
+v0.5 相对 v0.2 新增 36 项测试，分组如下：
 
 | 测试文件 | 项数 | 覆盖 |
 |---|---|---|

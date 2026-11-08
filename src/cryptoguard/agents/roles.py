@@ -164,6 +164,15 @@ class AgentBase:
 CORE_TOOLS = ("market_data", "onchain_data", "project_facts", "tokenomics", "risk_events")
 KB_QUERY = "protocol governance fees security token adoption"
 
+# Live adapters are called with fixed, non-model-controlled parameters. BTC is
+# a *macro market benchmark* here, never a substitute for the researched asset's
+# own fundamentals — the scope note on every envelope says so explicitly.
+LIVE_CALLS: tuple[tuple[str, dict[str, Any]], ...] = (
+    ("live_news", {"limit": 6}),
+    ("live_onchain", {"chain": "bitcoin"}),
+    ("live_derivatives", {"inst_id": "BTC-USDT-SWAP"}),
+)
+
 
 class DataAgent(AgentBase):
     name = "data"
@@ -184,11 +193,36 @@ class DataAgent(AgentBase):
             },
         )
 
+    def _live_collection(self, run_id: str, goal: str) -> dict[str, Any]:
+        """Collect public live sources when (and only when) they are registered.
+
+        A down source is recorded as an explicit gap. It is never replaced by a
+        fixture wearing a live label: that would turn an outage into a fabricated
+        observation, which is the one failure mode a research system cannot ship.
+        """
+        envelopes: list[dict[str, Any]] = []
+        unavailable: list[dict[str, Any]] = []
+        conflicts: list[dict[str, Any]] = []
+        for name, base_params in LIVE_CALLS:
+            if name not in self.gateway.tools:
+                continue
+            params = dict(base_params)
+            if name == "live_news":
+                params["query"] = goal[:128]
+            ok, env, gap = self.try_tool(run_id, name, params)
+            if not ok or not isinstance(env, dict):
+                unavailable.append({"tool": name, "error": gap or "no usable envelope"})
+                continue
+            envelopes.append(env)
+            conflicts.extend((env.get("metrics") or {}).get("cross_source_conflicts") or [])
+        return {"envelopes": envelopes, "unavailable": unavailable, "conflicts": conflicts}
+
     def run(self, run_id: str, symbol: str, goal: str = "") -> dict[str, Any]:
         """Deterministic baseline: a fixed tool sequence, no model choice."""
         raw, documents = self._fixed_collection(run_id, symbol)
         search_ok, search, gap = self._web_search(run_id, symbol, goal, raw["project_facts"]["data"]["name"])
-        return self._assemble(symbol, raw, documents, search_ok, search, gap)
+        live = self._live_collection(run_id, goal)
+        return self._assemble(symbol, raw, documents, search_ok, search, gap, live)
 
     def run_with_loop(self, run_id: str, symbol: str, goal: str = "", loop: Any = None) -> dict[str, Any]:
         """Model chooses *which* tools to call, within a bounded, audited loop.
@@ -220,7 +254,8 @@ class DataAgent(AgentBase):
         )
 
         search_ok, search, gap = self._web_search(run_id, symbol, goal, raw["project_facts"]["data"]["name"])
-        result = self._assemble(symbol, raw, documents, search_ok, search, gap)
+        live = self._live_collection(run_id, goal)
+        result = self._assemble(symbol, raw, documents, search_ok, search, gap, live)
         result["tool_selection"] = outcome.to_dict()
         return result
 
@@ -232,7 +267,12 @@ class DataAgent(AgentBase):
         search_ok: bool,
         search: Any,
         gap: str | None,
+        live: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        live = live or {"envelopes": [], "unavailable": [], "conflicts": []}
+        envelopes: list[dict[str, Any]] = live["envelopes"]
+        unavailable: list[dict[str, Any]] = live["unavailable"]
+        conflicts: list[dict[str, Any]] = live["conflicts"]
         gaps: list[str] = []
         evidence: list[dict[str, Any]] = []
         for key, item in raw.items():
@@ -275,8 +315,61 @@ class DataAgent(AgentBase):
             if stale:
                 gaps.append(f"外部结果超过 {search.get('stale_after_days')} 天视为过期：{', '.join(stale)}")
 
+        for env in envelopes:
+            for item in env.get("data") or []:
+                evidence.append(
+                    asdict(
+                        Evidence(
+                            item["evidence_id"],
+                            item.get("source") or env["source"],
+                            item.get("observed_at") or env["observed_at"],
+                            {
+                                "title": item.get("title", ""),
+                                "text": item.get("text", ""),
+                                "injection_detected": bool(item.get("injection_detected")),
+                                "source_name": env["source_name"],
+                                "scope_note": env["scope"],
+                            },
+                            env["mode"],
+                            "untrusted live data",
+                        )
+                    )
+                )
+        for item in unavailable:
+            gaps.append(f"实时源 {item['tool']} 不可用（{item['error']}）；该项未纳入证据，不以 Mock 冒充实时")
+        if any(env["mode"] == "replay" for env in envelopes):
+            gaps.append("实时数据来自录制回放快照（mode=replay），不代表录制时刻之后的市场状态")
+        if conflicts:
+            gaps.append(f"检测到 {len(conflicts)} 项跨源价格冲突；已并列展示两个取值，未取平均或静默择一")
+
         quarantined = sorted({item["evidence_id"] for item in evidence if _injection_flag(item.get("content"))})
         modes = sorted({item["mode"] for item in evidence})
+        structural_gaps = ["完整审计报告与整改状态", "研究标的专属的实时链上持币集中度与合约权限数据"]
+        if not envelopes:
+            structural_gaps += ["独立的实时市场数据源", "经核验的链上节点快照"]
+        live_summary = {
+            "enabled": bool(envelopes or unavailable),
+            "modes": sorted({env["mode"] for env in envelopes}),
+            "sources": [
+                {
+                    "source": env["source"],
+                    "source_name": env["source_name"],
+                    "mode": env["mode"],
+                    "observed_at": env["observed_at"],
+                    "fetched_at": env["fetched_at"],
+                    "freshness": env["freshness"],
+                    "quality_flags": env["quality_flags"],
+                    "scope": env["scope"],
+                    "units": env["units"],
+                    "item_count": len(env.get("data") or []),
+                    "sub_sources": env.get("sources") or [],
+                }
+                for env in envelopes
+            ],
+            "unavailable": unavailable,
+            "cross_source_conflicts": conflicts,
+            "disclaimer": envelopes[0]["disclaimer"] if envelopes else "未启用实时数据源；本次研究仅依赖本地夹具。",
+        }
         return {
             "symbol": symbol,
             **raw,
@@ -284,12 +377,13 @@ class DataAgent(AgentBase):
             "web_search": {"mode": search["mode"] if search_ok else "unavailable", "count": len(web_results), "query": search.get("query") if search_ok else None, "results": web_results, "source": search.get("source") if search_ok else None},
             "evidence": evidence,
             "quarantined": quarantined,
+            "live_data": live_summary,
             "quality": {
                 "modes": modes,
                 "all_mock": modes == ["mock"],
-                "cross_source_conflicts": [],
-                "missing": gaps + ["独立的实时市场数据源", "经核验的链上节点快照", "完整审计报告与整改状态"],
-                "handling": "No interpolation or fabrication. Missing or unavailable evidence is recorded as a gap.",
+                "cross_source_conflicts": conflicts,
+                "missing": gaps + structural_gaps,
+                "handling": "No interpolation or fabrication. Missing or unavailable live sources are recorded as gaps, never replaced by mock data labelled live.",
             },
         }
 

@@ -71,8 +71,15 @@ class Orchestrator:
 
     def _gateway(self, config: RunConfig) -> ToolGateway:
         gateway = ToolGateway(self.repo, config.budget.max_tool_calls, config.fail_tool_once)
-        live = bool(config.enable_live_data and live_search_available())
-        for tool in build_tools(config.fixture_path, live_search=live):
+        # Paid DeepSeek search needs a key; the public structured adapters do
+        # not. Both are gated by the same explicit --enable-live-data switch,
+        # so a run can use real market/chain/news data with zero credentials.
+        # Replay must be fully offline: even a configured DeepSeek key must not
+        # trigger a paid search call while replaying a recorded transcript.
+        live = bool(config.enable_live_data and config.live_mode == "live" and live_search_available())
+        sources = tuple(config.live_sources) if config.enable_live_data else ()
+        mode = config.live_mode if sources else "live"
+        for tool in build_tools(config.fixture_path, live_search=live, live_sources=sources, live_mode=mode):
             gateway.register(tool)
         return gateway
 
@@ -120,6 +127,8 @@ class Orchestrator:
                     "model_provider": getattr(model, "name", "unknown"),
                     "model": getattr(model, "model_name", ""),
                     "live_search": bool(config.enable_live_data and live_search_available()),
+                    "live_sources": list(config.live_sources) if config.enable_live_data else [],
+                    "live_mode": config.live_mode if config.enable_live_data else "off",
                     "tool_selection": "bounded_loop" if config.agent_loop else "fixed_sequence",
                 },
             }

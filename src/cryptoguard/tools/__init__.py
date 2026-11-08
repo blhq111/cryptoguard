@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 
 from .base import Tool, ToolGateway, ToolSpec
+from .live import ALL_LIVE_SOURCES, LIVE_TOOL_NAMES, build_live_tools
 from .mock import BacktestTool, EventsTool, KnowledgeSearchTool, MarketDataTool, OnchainDataTool, ProjectFactsTool, TokenomicsTool
 from .web import MockWebFetchTool, MockWebSearchTool, WebFetchTool, WebSearchTool, deepseek_api_key
 
@@ -21,6 +22,9 @@ __all__ = [
     "WebFetchTool",
     "MockWebSearchTool",
     "MockWebFetchTool",
+    "ALL_LIVE_SOURCES",
+    "LIVE_TOOL_NAMES",
+    "build_live_tools",
     "build_tools",
     "live_search_available",
     "fixture_symbol",
@@ -45,11 +49,19 @@ def fixture_symbol(fixture_path: str) -> str:
     return str(symbol)
 
 
-def build_tools(fixture_path: str, live_search: bool = False) -> list[Tool]:
+def build_tools(
+    fixture_path: str,
+    live_search: bool = False,
+    live_sources: tuple[str, ...] | list[str] = (),
+    live_mode: str = "live",
+    replay_path: str | None = None,
+) -> list[Tool]:
     """Single place that decides which tool implementations are active.
 
-    Live tools are only reachable when explicitly enabled *and* a key exists.
-    There is no code path that turns a mock into a live source by accident.
+    Paid search still needs a key. The public structured sources do not, but
+    they are registered **only** when ``live_sources`` is non-empty — which the
+    orchestrator sets exclusively from ``--enable-live-data``. There is no code
+    path that turns a fixture into a network call by accident.
     """
     tools: list[Tool] = [
         MarketDataTool(fixture_path),
@@ -66,4 +78,6 @@ def build_tools(fixture_path: str, live_search: bool = False) -> list[Tool]:
     else:
         tools.append(MockWebSearchTool(fixture_path))
         tools.append(MockWebFetchTool(fixture_path))
+    if live_sources:
+        tools.extend(build_live_tools(live_sources, live_mode, replay_path))
     return tools
