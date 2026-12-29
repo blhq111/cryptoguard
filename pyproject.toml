@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cryptoguard"
-version = "0.2.0"
-description = "Local-first, auditable multi-agent crypto research, risk review and a local supervision console"
+version = "0.7.0"
+description = "Local-first, auditable multi-agent crypto research, risk review, event integrity verification and a local supervision console"
 requires-python = ">=3.11"
 # Runtime is intentionally dependency-free: the whole system (including the
 # console and the offline gate) runs on the standard library alone.

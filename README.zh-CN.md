@@ -17,7 +17,7 @@
 - **三类免密钥实时只读数据源**（`--enable-live-data`，默认关闭）：新闻 RSS 4 家、Blockchair 链级统计、OKX 永续合约 + CoinGecko 跨源价格校验；统一信封带来源/观测时间/新鲜度/口径/质量标记，冲突并列不取平均，源故障记显式缺口，**不以 Mock 冒充实时**。
 - **录制回放**（`--live-replay`）：16 个真实端点响应可离线重放，恒标 `mode=replay`，使实时链路在 CI 与无凭证环境下可复现。
 - **DeepSeek `deepseek-flash`（V4.1-Flash）引擎**：真实 token 计量、人民币成本、JSON 修复重试、失败显式降级。
-- SQLite 状态、版本化产物、检查点、审批、工具审计、事件回放与故障恢复；v1→v5 迁移阶梯；事件哈希链 + `verify <run_id>` 篡改校验（事件、产物、报告文件三层）。
+- SQLite 状态、版本化产物、检查点、审批、工具审计、事件回放与故障恢复；v1→v6 迁移阶梯；事件哈希链 + `verify <run_id>` 篡改校验（事件、产物、报告文件三层）；五级 span 树 + `trace <run_id>`（含成本覆盖率 100% 校验）。
 - 步数、墙钟、工具调用、模型调用、token 与成本六类预算；**跨 resume 累计，不可绕过**。
 - 提示注入隔离、秘密脱敏、真实资产操作硬拒绝；外部文本进入模型前被 `<untrusted_data>` 包裹。
 - 评估分两层：**不变量**（与资产无关，决定通过与否）+ **黄金用例期望**（写在 `examples/eval_cases.json`）。
@@ -54,7 +54,7 @@ open dist/CryptoGuard.app
 
 PYTHONPATH=src python3 scripts/acceptance.py             # 交付级验收：8 层一次跑完
 PYTHONPATH=src python3 scripts/acceptance.py --offline    # 不注入模型配置、不发起真实请求
-PYTHONPATH=src python3 scripts/check.py                  # 零依赖离线门禁：16 项
+PYTHONPATH=src python3 scripts/check.py                  # 零依赖离线门禁：17 项
 PYTHONPATH=src python3 scripts/ab_agents.py              # 三臂对照实验
 
 # 实时公开数据（免密钥，默认关闭；不加开关则完全离线）
@@ -68,7 +68,7 @@ PYTHONPATH=src python3 scripts/record_live.py                                # �
 
 验收覆盖单元测试、CLI、HTTP API、桥接降级、浏览器交互（8 视图 / 3 弹窗 / 全部输入框）、界面完整对话、以及真实模型的知识库内外问答。结果写入 `reports/acceptance.json`：三种状态 `PASS / FAIL / SKIP` 分开，`passed` 表示无失败，`fully_verified` 表示**既无失败也无跳过**；缺浏览器工具或缺凭证记 SKIP 而非 FAIL，`--require-live` 可将 SKIP 提升为 FAIL 用于交付前门禁。
 
-`scripts/check.py` 是 CI / 干净克隆的主入口：只依赖标准库，依次跑编译、单测、黄金评估、三套端到端、安全内核断言、离线 demo、工具选择循环、对照实验、实时数据回放与事件链/产物/报告完整性篡改校验，共 16 项，结果写入 `reports/check.json`。
+`scripts/check.py` 是 CI / 干净克隆的主入口：只依赖标准库，依次跑编译、单测、黄金评估、三套端到端、安全内核断言、离线 demo、工具选择循环、对照实验、实时数据回放与事件链/产物/报告完整性篡改校验，共 17 项，结果写入 `reports/check.json`。
 
 **实时数据边界（务必阅读）**：接入的是**市场上下文层**——行业新闻、BTC/ETH 链级统计、主流永续合约与跨源价格。研究标的（AUR / HLT）的价格、解锁、持币集中度、合约权限与治理事实**仍是虚构夹具**；报告头部把"夹具数据口径时间"与"实时数据观测范围"分列，避免混淆。设计与实测见 `docs/17-live-data-sources.md`。
 
@@ -143,9 +143,10 @@ python3 -m cryptoguard resume <run_id>
 python3 -m cryptoguard show <run_id>        # 状态 + 产物清单
 python3 -m cryptoguard replay <run_id>      # 事件、工具调用、审批
 python3 -m cryptoguard verify <run_id>      # 校验事件哈希链、产物摘要与报告文件
+python3 -m cryptoguard trace <run_id>       # 输出五级 span 树、耗时与成本覆盖率
 python3 -m cryptoguard tools                # 工具清单（模式/只读/模拟/网络）
 python3 -m cryptoguard evaluate             # 黄金套件 v2：5 个用例
-python3 -m unittest discover -s tests -v    # 265 项测试（主测试入口）
+python3 -m unittest discover -s tests -v    # 277 项测试（主测试入口）
 ```
 
 项目运行时零第三方依赖，测试主入口是标准库 `unittest`。若偏好 pytest，先 `pip install -e '.[dev]'`（可选开发依赖），再运行 `pytest`；`pyproject.toml` 的 pytest 配置只是兼容项，不是必需入口。
@@ -164,8 +165,9 @@ python3 -m unittest discover -s tests -v    # 265 项测试（主测试入口）
 | `src/cryptoguard/tools/web.py` | DeepSeek Search / Fetch（含离线同契约 Mock） |
 | `src/cryptoguard/tools/live.py` | **实时只读适配层**：统一信封、URL 白名单、限流/超时/重试/缓存、新闻/链上/衍生品、跨源冲突、replay |
 | `src/cryptoguard/model.py` | 模型接口、`deepseek-flash` 适配器、token 计量与人民币定价 |
-| `src/cryptoguard/storage.py` | SQLite 迁移阶梯（v5）、Run/产物/事件/工具/审批、聚合查询、事件哈希链写入 |
+| `src/cryptoguard/storage.py` | SQLite 迁移阶梯（v6）、Run/产物/事件/工具/审批、聚合查询、事件哈希链写入 |
 | `src/cryptoguard/integrity.py` | 事件哈希链、产物摘要与报告文件的完整性校验 |
+| `src/cryptoguard/trace.py` | 五级 span 树（run/stage/agent/tool/model）、成本覆盖率与持久化 |
 | `src/cryptoguard/evaluation.py` | 不变量检查 + 黄金用例期望 + 交付检查 |
 | `src/cryptoguard/backtest.py` | 无前视执行的确定性回测 |
 | `src/cryptoguard/reporting.py` | Markdown/JSON 报告，原子写入 + SHA-256 |
@@ -176,13 +178,13 @@ python3 -m unittest discover -s tests -v    # 265 项测试（主测试入口）
 | `src/cryptoguard/rsi.py` | 递归自我改进：基因组、算子权重、冻结评估、采纳与回滚 |
 | `src/cryptoguard/services.py` | 组合根：把上面四者装配成一套服务 |
 | `src/cryptoguard/web/` | 前端（原生 HTML/CSS/JS + 手写 SVG，无 CDN） |
-| `scripts/check.py` | 零依赖离线门禁（16 项），CI / 干净克隆主入口 |
+| `scripts/check.py` | 零依赖离线门禁（17 项），CI / 干净克隆主入口 |
 | `scripts/acceptance.py` | 交付级 8 层验收，PASS/FAIL/SKIP 三态 |
 | `scripts/ab_agents.py` | 三臂对照实验（质量/调用数/时延/成本） |
 | `scripts/record_live.py` | 从真实公开端点录制回放夹具 |
 | `examples/live_replay.json` | 16 个真实响应快照（离线回放用，恒标 `replay`） |
 | `examples/` | 虚构夹具、黄金研究用例、`kb_seed.json`、`rag_eval.json`、实时回放快照 |
-| `tests/` | 265 项：不变量、预算、恢复、安全、DeepSeek 适配器、控制台 API、知识库、问答、RSI、外壳契约、验收契约、工具循环、人工计划、对照实验、实时数据源契约、事件链完整性 |
+| `tests/` | 277 项：不变量、预算、恢复、安全、DeepSeek 适配器、控制台 API、知识库、问答、RSI、外壳契约、验收契约、工具循环、人工计划、对照实验、实时数据源契约、事件链完整性、五级 trace |
 
 完整调用链：
 

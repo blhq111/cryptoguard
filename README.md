@@ -18,7 +18,7 @@ Fully offline by default on fictional AUR / HLT fixtures. It does research, back
 - **Restricted tool-selection loop** (`--agent-loop`): the model may only *propose* tool calls inside a role allowlist; the tool gateway enforces schema, policy, budget and audit.
 - **Local research console** (8 views): overview, chat, library, runs, memory, self-improvement, tools & permissions, audit replay.
 - **macOS native app**: `scripts/build_macos_app.sh` packages a Swift + WKWebView shell that starts the local service.
-- **265 tests** and a **zero-dependency offline gate** (`scripts/check.py`, 16 checks) — reproducible without credentials or a browser.
+- **277 tests** and a **zero-dependency offline gate** (`scripts/check.py`, 17 checks) — reproducible without credentials or a browser.
 
 ## Screens
 
@@ -39,10 +39,11 @@ python3 -m cryptoguard serve --open  # local console at http://127.0.0.1:8787
 Offline gate & tests:
 
 ```bash
-PYTHONPATH=src python3 scripts/check.py                 # 16-layer zero-dependency gate
-python3 -m unittest discover -s tests -v               # 265 tests
+PYTHONPATH=src python3 scripts/check.py                 # 17-layer zero-dependency gate
+python3 -m unittest discover -s tests -v               # 277 tests
 PYTHONPATH=src python3 scripts/acceptance.py --offline # delivery acceptance
 PYTHONPATH=src python3 -m cryptoguard verify <run_id>  # verify event chain, artifacts & reports
+PYTHONPATH=src python3 -m cryptoguard trace <run_id>   # five-level span tree with cost coverage
 ```
 
 Optional live read-only data (disabled by default):
@@ -85,7 +86,7 @@ CLI / local console
 ## Documentation
 
 - [中文说明](README.zh-CN.md)
-- `docs/` — design, PRD, test reports, evaluation reports, live data sources, console design, event integrity (`docs/18-event-integrity.md`) and more.
+- `docs/` — design, PRD, test reports, evaluation reports, live data sources, console design, event integrity (`docs/18-event-integrity.md`), trace hierarchy (`docs/19-trace-hierarchy.md`) and more.
 
 ## License
 

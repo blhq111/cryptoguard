@@ -222,6 +222,15 @@ class IntegrityTests(unittest.TestCase):
             self.assertFalse(verdict["ok"])
             self.assertEqual(verdict["status"], "LEGACY_UNCHAINED")
             self.assertTrue(all(e.startswith("LEGACY_") for e in verdict["errors"]))
+
+            # Appending to a legacy run must not fabricate a CHAIN_BREAK or
+            # falsely accuse the new event of tampering; the run stays
+            # unverifiable only because of its legacy predecessor.
+            repo.event("run_legacy", "run_legacy", "approval", "human", {"approved": True})
+            after = verify_run(repo, "run_legacy")
+            self.assertEqual(after["status"], "LEGACY_UNCHAINED")
+            self.assertEqual(after["events_verified"], 1)
+            self.assertTrue(all(e.startswith("LEGACY_") for e in after["errors"]))
         finally:
             repo.close()
 

@@ -10,8 +10,9 @@ property of the laptop rather than of the commit.
 This gate runs only layers that are reproducible with the standard library:
 compile, unit tests, golden evaluation, three offline end-to-end suites, a
 security kernel assertion, an offline demo, a bounded tool-loop demo, the
-agent A/B comparison, a full live-data **replay** run (no network), and
-event-chain / artifact / report integrity verification including tamper proof.
+agent A/B comparison, a full live-data **replay** run (no network),
+event-chain / artifact / report integrity verification including tamper proof,
+and five-level trace span hierarchy with cost coverage.
 It has no SKIP state: every listed check either passes or fails. Results go to
 ``reports/check.json``.
 
@@ -215,6 +216,35 @@ assert code == 1 and data["status"] == "TAMPERED", (code, data)
 print("CLI-VERIFY-OK", run_id)
 '''
 
+TRACE_ASSERTIONS = '''
+import json, os, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, "src")
+from cryptoguard.storage import Repository
+from cryptoguard.trace import trace_run
+
+db = sys.argv[1]
+repo = Repository(db)
+try:
+    run_id = repo.list_runs()[0]["run_id"]
+    result = trace_run(repo, run_id)
+    persisted = len(repo.trace_spans(run_id))
+finally:
+    repo.close()
+assert result["ok"] and result["cost_coverage_ok"], result
+assert result["cost_coverage"] == 1.0 and result["model_call_coverage"] == 1.0, result
+assert {"run", "stage", "agent", "model", "tool"} <= {s["kind"] for s in result["spans"]}
+assert result["integrity"]["status"] == "OK", result["integrity"]
+assert persisted == result["persisted_spans"], (persisted, result["persisted_spans"])
+env = {**os.environ, "PYTHONPATH": str(Path("src").resolve())}
+proc = subprocess.run([sys.executable, "-m", "cryptoguard", "trace", run_id, "--db", db],
+                      env=env, capture_output=True, text=True, timeout=60)
+assert proc.returncode == 0, proc.stderr
+cli = json.loads(proc.stdout)
+assert cli["cost_coverage_ok"] and any("cost=" in line for line in cli["lines"]), cli
+print("TRACE-OK", result["span_counts"]["total"], "spans")
+'''
+
 OFFLINE_RUN_ASSERTIONS = '''
 import json, sys
 from pathlib import Path
@@ -302,6 +332,8 @@ def main() -> int:
                   "VERIFY-INTEGRITY-OK", isolated)
         run_check("cli-verify", [PY, "-c", CLI_VERIFY_ASSERTIONS, demo_db],
                   "CLI-VERIFY-OK", isolated)
+        run_check("trace", [PY, "-c", TRACE_ASSERTIONS, demo_db],
+                  "TRACE-OK", isolated)
 
     failed = [item for item in RESULTS if not item["ok"]]
     total = round(sum(item["seconds"] for item in RESULTS), 2)

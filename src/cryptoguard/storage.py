@@ -9,7 +9,7 @@ from .integrity import canonical_sha256, event_digest, genesis_hash
 from .models import RunState, utc_now
 from .security import redact
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 _BASE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -43,6 +43,14 @@ CREATE TABLE IF NOT EXISTS approvals (
     approval_id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL,
     kind TEXT NOT NULL, status TEXT NOT NULL, actor TEXT NOT NULL,
     reason TEXT, created_at TEXT NOT NULL, FOREIGN KEY(run_id) REFERENCES runs(run_id)
+);
+CREATE TABLE IF NOT EXISTS trace_spans (
+    span_id TEXT NOT NULL, run_id TEXT NOT NULL, parent_id TEXT,
+    kind TEXT NOT NULL, name TEXT NOT NULL, actor TEXT NOT NULL,
+    start_at TEXT NOT NULL, end_at TEXT NOT NULL, duration_ms REAL NOT NULL DEFAULT 0,
+    cost_cny REAL NOT NULL DEFAULT 0, prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0, meta_json TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY(run_id, span_id), FOREIGN KEY(run_id) REFERENCES runs(run_id)
 );
 """
 
@@ -102,6 +110,17 @@ _MIGRATIONS: dict[int, list[str]] = {
         "ALTER TABLE events ADD COLUMN event_hash TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE artifacts ADD COLUMN content_sha256 TEXT NOT NULL DEFAULT ''",
         "CREATE INDEX IF NOT EXISTS idx_events_run_chain ON events(run_id, event_id)",
+    ],
+    6: [
+        """CREATE TABLE IF NOT EXISTS trace_spans (
+            span_id TEXT NOT NULL, run_id TEXT NOT NULL, parent_id TEXT,
+            kind TEXT NOT NULL, name TEXT NOT NULL, actor TEXT NOT NULL,
+            start_at TEXT NOT NULL, end_at TEXT NOT NULL, duration_ms REAL NOT NULL DEFAULT 0,
+            cost_cny REAL NOT NULL DEFAULT 0, prompt_tokens INTEGER NOT NULL DEFAULT 0,
+            completion_tokens INTEGER NOT NULL DEFAULT 0, meta_json TEXT NOT NULL DEFAULT '{}',
+            PRIMARY KEY(run_id, span_id), FOREIGN KEY(run_id) REFERENCES runs(run_id)
+        )""",
+        "CREATE INDEX IF NOT EXISTS idx_trace_spans_run ON trace_spans(run_id, parent_id)",
     ],
 }
 
@@ -226,7 +245,15 @@ class Repository:
         prev = self.conn.execute(
             "SELECT event_hash FROM events WHERE run_id=? ORDER BY event_id DESC LIMIT 1", (run_id,)
         ).fetchone()
-        prev_hash = (prev[0] if prev and prev[0] else genesis_hash(run_id))
+        if prev is None:
+            prev_hash = genesis_hash(run_id)
+        elif not prev[0]:
+            # Previous event predates the hash chain (schema v4): an empty
+            # prev_hash explicitly marks "unknown legacy predecessor" instead
+            # of pretending the chain starts at genesis.
+            prev_hash = ""
+        else:
+            prev_hash = prev[0]
         payload_json = json.dumps(redact(payload), ensure_ascii=False)
         created_at = utc_now()
         digest = event_digest(prev_hash, run_id, trace_id, kind, actor, payload_json, created_at)
@@ -256,6 +283,18 @@ class Repository:
         for row in rows:
             item = dict(row)
             item["payload"] = json.loads(item.pop("payload_json"))
+            result.append(item)
+        return result
+
+    # ---------------------------------------------------------- trace spans
+    def trace_spans(self, run_id: str) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM trace_spans WHERE run_id=? ORDER BY start_at, span_id", (run_id,)
+        ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["meta"] = json.loads(item.pop("meta_json") or "{}")
             result.append(item)
         return result
 

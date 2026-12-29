@@ -76,9 +76,12 @@ def verify_event_chain(events: list[dict[str, Any]], run_id: str) -> dict[str, A
             expected_prev = ""
             continue
         if stored_prev != expected_prev:
+            # An empty expected_prev after a legacy row means "predecessor not
+            # verifiable"; new events explicitly record prev_hash="" so they
+            # can still be verified without claiming the legacy row is intact.
             errors.append(
                 f"CHAIN_BREAK event={event_id}: prev_hash does not match predecessor "
-                f"(expected {expected_prev[:12]}, got {stored_prev[:12]})"
+                f"(expected {expected_prev[:12] or '<legacy>'}, got {stored_prev[:12] or '<empty>'})"
             )
         recomputed = event_digest(
             expected_prev,

@@ -61,7 +61,7 @@ def parser() -> argparse.ArgumentParser:
     cmd = sub.add_parser("resume", parents=[common])
     cmd.add_argument("run_id")
     cmd.add_argument("--eval-case", default="")
-    for name in ("show", "replay", "verify"):
+    for name in ("show", "replay", "verify", "trace"):
         sub.add_parser(name, parents=[common]).add_argument("run_id")
 
     cmd = sub.add_parser("approve", parents=[common])
@@ -216,6 +216,12 @@ def main(argv: list[str] | None = None) -> int:
             from .integrity import verify_run
 
             result = verify_run(repo, args.run_id)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0 if result["ok"] else 1
+        if args.command == "trace":
+            from .trace import trace_run
+
+            result = trace_run(repo, args.run_id)
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0 if result["ok"] else 1
         if args.command == "tools":
