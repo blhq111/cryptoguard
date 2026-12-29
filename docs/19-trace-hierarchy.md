@@ -11,8 +11,9 @@
 | 调研项 | 命令 / 观察 | 结论 |
 |---|---|---|
 | 完整交付验收 | `PYTHONPATH=src python3 scripts/acceptance.py` | **8/8 PASS，`passed=True`，`fully_verified=True`**（L1 265 项 / L2 8/8 / L3 10/10 / L4 4/4 / L5 浏览器 17 项 + 完整对话 / L6 两层真实模型问答） |
-| 实时公开数据源 | `PYTHONPATH=src python3 -m cryptoguard live --limit 3` | **三类源全部不可达**（news、blockchair、okx 均 `URLError` / `NoDataError`）。与 GitHub 各端点一起在当前网络被阻断，属于**环境约束**，不是代码缺陷；离线回放链路仍全绿 |
-| GitHub 连通性 | `ssh -T -p 443 ... git@ssh.github.com`、`curl` 代理 63603 / 1082 / 直连、`dangerouslyDisableSandbox` | 均返回 `Connection closed by 198.18.0.x` / `CONNECT tunnel failed 503` / `SSL_ERROR_SYSCALL`；推送待网络恢复 |
+| 实时公开数据源（首次探测） | `PYTHONPATH=src python3 -m cryptoguard live --limit 3` | **三类源全部不可达**（news、blockchair、okx 均 `URLError` / `NoDataError`），与 GitHub 同时受当时网络阻断，属环境约束而非代码缺陷 |
+| 实时公开数据源（网络恢复后复测） | 同上 + `demo --enable-live-data` + `verify` + `trace` | **三类源全部恢复**（RSS 4/4、Blockchair、OKX/CoinGecko）；真实 live Run `run_004273d3e88f`：`verify=OK`（33 事件 / 15 产物 / 2 报告），`trace` 35 span（10 stage / 7 agent / 5 model / 12 tool），`cost_coverage=True` |
+| GitHub 连通性 | `ssh -T -p 443 ... git@ssh.github.com`、`curl` 代理 63603 / 1082 / 直连、`dangerouslyDisableSandbox` | 首次探测均返回 `Connection closed by 198.18.0.x` / `CONNECT tunnel failed 503` / `SSL_ERROR_SYSCALL`；网络恢复后 `git push origin main` 成功（`99ffdf1..c33a3da`） |
 | 上一个迭代的自查缺陷 | 在 v4 迁移库上 `repo.event()` 续写一条事件后 `verify_run` | **发现真实缺陷**：旧事件无 `event_hash`，新事件误以创世锚为 `prev_hash`，导致误报 `CHAIN_BREAK` + `EVENT_DIGEST_MISMATCH`、`status=TAMPERED`（应为 `LEGACY_UNCHAINED`） |
 | 仓库元数据 | `pyproject.toml` | 版本仍为 `0.2.0`，与已发布 `v0.6` 标签不一致（`docs/15` R-3 同类文档失真问题） |
 | 剩余可执行缺口 | `docs/07` §0 I3-2/3 | I3-3 已完成；I3-2「trace 层级 / span 父子树 + `cryptoguard trace`」仍未做，且完全离线可验证 |
@@ -79,7 +80,7 @@ run (run_id, state)
 
 ## 5. 局限与待确认问题
 
-1. **网络阻塞**：实时数据源与 GitHub 推送均受当前网络环境阻断；本轮未验证真实网络下的新 Run（离线回放与 mock 已验证）。网络恢复后需复跑 `demo --enable-live-data` 与 `git push`。
+1. **网络波动**：首次探测时实时数据源与 GitHub 均被阻断；网络恢复后已复测三类 live 源并成功推送，但此类外部端点可用性仍随地区与时段变化，离线回放链路是 CI 的稳定基线。
 2. **trace 重建语义**：`trace_spans` 由 `cryptoguard trace` 按需重建，而非在每次事件写入时实时增量维护；若审计事件被篡改，`trace` 的 `integrity.status` 会提示，但不会自动拒绝展示。
 3. **OpenTelemetry 导出**：`docs/03` §6 提及后续可映射 OTel spans；本轮仅落地本地 JSON 树与 SQLite 持久化，未引入 OTel 依赖（保持运行时零第三方依赖）。
 4. **版本标签**：`pyproject.toml` 已对齐 `0.7.0`，是否打 `v0.7` 标签仍需确认；本轮未打标签。
