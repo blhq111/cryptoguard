@@ -285,8 +285,12 @@ def write_reports(report_dir: str, run_id: str, markdown: str, payload: dict[str
     md_path = directory / f"{run_id}.md"
     json_path = directory / f"{run_id}.json"
     digest = _atomic_write(md_path, markdown)
-    _atomic_write(json_path, json.dumps(payload, ensure_ascii=False, indent=2))
-    return {"markdown": str(md_path), "json": str(json_path), "markdown_sha256": digest, "contract": "atomic_tmp_rename"}
+    json_digest = _atomic_write(json_path, json.dumps(payload, ensure_ascii=False, indent=2))
+    return {
+        "markdown": str(md_path), "json": str(json_path),
+        "markdown_sha256": digest, "json_sha256": json_digest,
+        "contract": "atomic_tmp_rename",
+    }
 
 
 def _atomic_write(path: Path, text: str) -> str:

@@ -12,13 +12,13 @@ Fully offline by default on fictional AUR / HLT fixtures. It does research, back
 - **Evidence-grounded chat**: answers must carry resolvable citations, and the system refuses when evidence is missing.
 - **Local knowledge base (BM25 RAG)** with coverage threshold and asset-code weighting; chat / memory / recursive self-improvement (RSI) are built in.
 - **Deterministic rules are the floor, the LLM is the increment**: rule-based risks are always computed; model claims without a valid `evidence_id` are dropped and counted.
-- **Auditable execution**: SQLite state, versioned artifacts, checkpoints, human approval, tool audit, event replay, crash recovery, six budget types (steps / wall-clock / tool calls / model calls / tokens / cost).
+- **Auditable execution**: SQLite state, versioned artifacts, checkpoints, human approval, tool audit, event replay, crash recovery, six budget types (steps / wall-clock / tool calls / model calls / tokens / cost), plus a SHA-256 event hash chain and `cryptoguard verify <run_id>` to detect tampering across events, artifacts and report files.
 - **Safety kernel**: prompt-injection isolation, secret redaction, hard refusal of real asset operations, `<untrusted_data>` wrapping for external text.
 - **Optional zero-key live read-only market data** (`--enable-live-data`): news RSS, Blockchair chain stats, OKX perpetuals + CoinGecko cross-source price check — with source, timestamp, freshness and quality flags; conflicts are surfaced, not averaged. Every live run can be replayed offline (`--live-replay`).
 - **Restricted tool-selection loop** (`--agent-loop`): the model may only *propose* tool calls inside a role allowlist; the tool gateway enforces schema, policy, budget and audit.
 - **Local research console** (8 views): overview, chat, library, runs, memory, self-improvement, tools & permissions, audit replay.
 - **macOS native app**: `scripts/build_macos_app.sh` packages a Swift + WKWebView shell that starts the local service.
-- **251 tests** and a **zero-dependency offline gate** (`scripts/check.py`, 14 checks) — reproducible without credentials or a browser.
+- **265 tests** and a **zero-dependency offline gate** (`scripts/check.py`, 16 checks) — reproducible without credentials or a browser.
 
 ## Screens
 
@@ -39,9 +39,10 @@ python3 -m cryptoguard serve --open  # local console at http://127.0.0.1:8787
 Offline gate & tests:
 
 ```bash
-PYTHONPATH=src python3 scripts/check.py                 # 14-layer zero-dependency gate
-python3 -m unittest discover -s tests -v               # 251 tests
+PYTHONPATH=src python3 scripts/check.py                 # 16-layer zero-dependency gate
+python3 -m unittest discover -s tests -v               # 265 tests
 PYTHONPATH=src python3 scripts/acceptance.py --offline # delivery acceptance
+PYTHONPATH=src python3 -m cryptoguard verify <run_id>  # verify event chain, artifacts & reports
 ```
 
 Optional live read-only data (disabled by default):
@@ -84,7 +85,7 @@ CLI / local console
 ## Documentation
 
 - [中文说明](README.zh-CN.md)
-- `docs/` — design, PRD, test reports, evaluation reports, live data sources, console design and more.
+- `docs/` — design, PRD, test reports, evaluation reports, live data sources, console design, event integrity (`docs/18-event-integrity.md`) and more.
 
 ## License
 

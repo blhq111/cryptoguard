@@ -1,13 +1,14 @@
 # CryptoGuard 测试报告
 
-## 0. 当前状态（v0.6，2026-11-08，本节为最新事实）
+## 0. 当前状态（v0.7-dev，2026-12-29，本节为最新事实）
 
 > 下方 §1–§5 是 **v0.2（2026-10-25）的历史存档**，其中 "109 项" 等数字仅代表当时基线，不代表当前状态。保留原文是为了可追溯，不做静默改写。
 
 | 命令 | 实际结果 |
 |---|---|
-| `PYTHONPATH=src python3 -m unittest discover -s tests -q` | `Ran 251 tests`，`OK` |
-| `PYTHONPATH=src python3 scripts/check.py` | 14/14 通过（含实时数据回放链路），`reports/check.json` |
+| `PYTHONPATH=src python3 -m unittest discover -s tests -q` | `Ran 265 tests`，`OK` |
+| `PYTHONPATH=src python3 scripts/check.py` | 16/16 通过（含实时数据回放链路与事件链篡改校验），`reports/check.json` |
+| `PYTHONPATH=src python3 -m cryptoguard verify <run_id>` | `status=OK`，事件/产物/报告三层校验通过；篡改后退出码 1、`status=TAMPERED` |
 | `PYTHONPATH=src python3 -m cryptoguard demo --enable-live-data --live-replay` | `COMPLETED`，8 条 `LIVE-*` 证据，评估通过 |
 | `PYTHONPATH=src python3 -m cryptoguard demo --enable-live-data` | `COMPLETED`，`modes=['live','mock']`，真实 OKX/CoinGecko/Blockchair/RSS 数据 |
 | `PYTHONPATH=src python3 scripts/acceptance.py` | 8/8，`passed=true`，`fully_verified=true` |
@@ -16,6 +17,8 @@
 | `PYTHONPATH=src python3 -m cryptoguard evaluate` | 5/5 用例，18 项不变量全 `true` |
 | `PYTHONPATH=src python3 scripts/ab_agents.py` | 三臂 COMPLETED，`NO_MEASURABLE_QUALITY_GAIN_UNDER_MOCK` |
 | `python3 -m pytest -q` | **不可用**（`No module named pytest`）；主入口是 unittest，pytest 为可选 dev 依赖 |
+
+v0.7-dev 相对 v0.6 新增 `test_integrity.py`（14 项）：创世锚与链式连续、payload/元数据篡改、事件删除/插入、产物内容与列摘要篡改、报告文件篡改/缺失、v4→v5 迁移 legacy 标记、CLI 退出码。累计 265 项，详见 `docs/18-event-integrity.md`。
 
 v0.6 相对 v0.5 新增 `test_live_data.py`（21 项）：统一信封、回放不冒充实时、新鲜度、URL 白名单与 SSRF 防护、跨源冲突、注入检测、部分/全部源失败、默认不注册、直接查询命令、端到端回放与源故障降级。累计 251 项。
 

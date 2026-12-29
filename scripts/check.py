@@ -10,8 +10,9 @@ property of the laptop rather than of the commit.
 This gate runs only layers that are reproducible with the standard library:
 compile, unit tests, golden evaluation, three offline end-to-end suites, a
 security kernel assertion, an offline demo, a bounded tool-loop demo, the
-agent A/B comparison, and a full live-data **replay** run (no network). It has
-no SKIP state: every listed check either passes or fails. Results go to
+agent A/B comparison, a full live-data **replay** run (no network), and
+event-chain / artifact / report integrity verification including tamper proof.
+It has no SKIP state: every listed check either passes or fails. Results go to
 ``reports/check.json``.
 
     PYTHONPATH=src python3 scripts/check.py
@@ -108,6 +109,112 @@ finally:
     repo.close()
 '''
 
+VERIFY_ASSERTIONS = '''
+import sqlite3, sys
+from pathlib import Path
+sys.path.insert(0, "src")
+from cryptoguard.integrity import verify_run
+from cryptoguard.storage import Repository
+
+db, report_dir = sys.argv[1], sys.argv[2]
+repo = Repository(db)
+try:
+    run_id = repo.list_runs()[0]["run_id"]
+    verdict = verify_run(repo, run_id)
+    assert verdict["ok"] and verdict["status"] == "OK", verdict["errors"]
+    assert verdict["report_files_checked"] == 2, verdict
+    paths = repo.artifact(run_id, "final_report")["paths"]
+    md = Path(paths["markdown"])
+finally:
+    repo.close()
+
+def copy_db(target):
+    src = sqlite3.connect(db)
+    dst = sqlite3.connect(target)
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
+
+def check_tampered(target, statement, expected_code):
+    copy_db(target)
+    conn = sqlite3.connect(target)
+    conn.execute(statement, (run_id,))
+    conn.commit()
+    conn.close()
+    check = Repository(target)
+    try:
+        result = verify_run(check, run_id)
+    finally:
+        check.close()
+    assert result["status"] == "TAMPERED", result
+    assert any(expected_code in e for e in result["errors"]), result["errors"]
+
+tmp = Path(db).parent
+check_tampered(str(tmp / "tamper-payload.db"),
+    "UPDATE events SET payload_json='{\\"tampered\\":true}' WHERE event_id=(SELECT MIN(event_id) FROM events WHERE run_id=?)",
+    "EVENT_DIGEST_MISMATCH")
+check_tampered(str(tmp / "tamper-delete.db"),
+    "DELETE FROM events WHERE event_id=(SELECT MIN(event_id)+1 FROM events WHERE run_id=?)",
+    "CHAIN_BREAK")
+check_tampered(str(tmp / "tamper-artifact.db"),
+    "UPDATE artifacts SET content_json='{\\"forged\\":true}' WHERE run_id=? AND name='plan' AND version=1",
+    "ARTIFACT_DIGEST_MISMATCH")
+
+original = md.read_text(encoding="utf-8")
+md.write_text(original + "\\nFORGED", encoding="utf-8")
+try:
+    check = Repository(db)
+    try:
+        result = verify_run(check, run_id)
+    finally:
+        check.close()
+    assert result["status"] == "TAMPERED", result
+    assert any("REPORT_DIGEST_MISMATCH" in e for e in result["errors"]), result["errors"]
+finally:
+    md.write_text(original, encoding="utf-8")
+print("VERIFY-INTEGRITY-OK", verdict["events_verified"], "events")
+'''
+
+CLI_VERIFY_ASSERTIONS = '''
+import json, os, sqlite3, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, "src")
+from cryptoguard.storage import Repository
+
+db = sys.argv[1]
+repo = Repository(db)
+try:
+    run_id = repo.list_runs()[0]["run_id"]
+finally:
+    repo.close()
+env = {**os.environ, "PYTHONPATH": str(Path("src").resolve())}
+
+def invoke(target):
+    proc = subprocess.run([sys.executable, "-m", "cryptoguard", "verify", run_id, "--db", target],
+                          env=env, capture_output=True, text=True, timeout=60)
+    return proc.returncode, json.loads(proc.stdout)
+
+code, data = invoke(db)
+assert code == 0 and data["status"] == "OK", (code, data)
+target = str(Path(db).parent / "cli-tamper.db")
+src = sqlite3.connect(db)
+dst = sqlite3.connect(target)
+try:
+    src.backup(dst)
+finally:
+    dst.close()
+    src.close()
+conn = sqlite3.connect(target)
+conn.execute("DELETE FROM events WHERE event_id=(SELECT MIN(event_id)+1 FROM events WHERE run_id=?)", (run_id,))
+conn.commit()
+conn.close()
+code, data = invoke(target)
+assert code == 1 and data["status"] == "TAMPERED", (code, data)
+print("CLI-VERIFY-OK", run_id)
+'''
+
 OFFLINE_RUN_ASSERTIONS = '''
 import json, sys
 from pathlib import Path
@@ -191,6 +298,10 @@ def main() -> int:
                   "COMPLETED", isolated)
         run_check("live-replay-artifacts", [PY, "-c", LIVE_REPLAY_ASSERTIONS, live_db],
                   "LIVE-REPLAY-OK", isolated)
+        run_check("verify-chain", [PY, "-c", VERIFY_ASSERTIONS, demo_db, report_dir],
+                  "VERIFY-INTEGRITY-OK", isolated)
+        run_check("cli-verify", [PY, "-c", CLI_VERIFY_ASSERTIONS, demo_db],
+                  "CLI-VERIFY-OK", isolated)
 
     failed = [item for item in RESULTS if not item["ok"]]
     total = round(sum(item["seconds"] for item in RESULTS), 2)

@@ -9,6 +9,8 @@
 
 第 3 节登记的 D-1～D-6 缺陷早已全部修复并有回归测试守护（见 `docs/05-test-report.md` §0）。本轮（v0.5）针对的是"验收可信性"与"Agent 实质化"两类新缺口：
 
+> **v0.7-dev 更新（2026-12-29）**：I3-3「事件哈希链与篡改校验」已实施——schema v5、`cryptoguard verify <run_id>`、产物与报告文件三层校验、14 项新测试、离线门禁 16/16；详见 `docs/18-event-integrity.md`。下表 I3-2/3 的"❌ 未做"仅代表 v0.5 时的状态，I3-2（trace 层级 span 树）仍未做。
+
 | 项 | v0.5 状态 | 证据 / 边界 |
 |---|---|---|
 | V-1 离线交付验收失败（把 SKIP 写成 FAIL） | ✅ 完成 | `scripts/acceptance.py` 三态 + `passed`/`fully_verified` 双字段；`--offline` 6 PASS / 2 SKIP / 0 FAIL |
@@ -18,7 +20,7 @@
 | I3-4 任务模板路由 | ⚠️ 部分完成 | 新增 `--plan-steps` 人工声明窄计划（经同一阶段表校验、跳过规划调用）；**按目标自动路由模板仍未做** |
 | I3-5 CI 门禁 | ✅ 离线部分完成 | `scripts/check.py` 覆盖编译/单测/评估/三套 e2e/安全/两种 demo/对照；未接 Git Hook 或远端 CI |
 | I2-2 跨源冲突检测 | ❌ 未做 | `quality.cross_source_conflicts` 仍恒为空 |
-| I3-2 / I3-3 trace 层级、事件哈希链 | ❌ 未做 | 事件可回放但不可校验篡改 |
+| I3-2 / I3-3 trace 层级、事件哈希链 | ⚠️ 部分 | v0.5 时均未做；v0.7-dev 已完成 I3-3 事件哈希链与 `verify`（见 `docs/18`），I3-2 span 父子树仍未做 |
 | I2-4 回测工程化 | ❌ 未做 | 仍为 15 个虚构观测的样本内玩具 |
 | I2-5 独立监控与预警调度 | ❌ 未做 | 无事件驱动路径 |
 

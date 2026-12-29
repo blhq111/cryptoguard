@@ -113,7 +113,7 @@ class OfflineGateTests(unittest.TestCase):
         source = (ROOT / "scripts" / "check.py").read_text(encoding="utf-8")
         for name in ("compile", "unit", "golden", "e2e-cli", "e2e-api", "e2e-bridge",
                      "security", "offline-demo", "agent-loop-demo", "ab-agents",
-                     "live-replay-demo"):
+                     "live-replay-demo", "verify-chain", "cli-verify"):
             self.assertIn(f'run_check("{name}"', source)
 
 

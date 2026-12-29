@@ -5,10 +5,11 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from .integrity import canonical_sha256, event_digest, genesis_hash
 from .models import RunState, utc_now
 from .security import redact
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 _BASE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -22,12 +23,14 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE TABLE IF NOT EXISTS artifacts (
     run_id TEXT NOT NULL, name TEXT NOT NULL, version INTEGER NOT NULL,
     content_json TEXT NOT NULL, created_at TEXT NOT NULL,
+    content_sha256 TEXT NOT NULL DEFAULT '',
     PRIMARY KEY(run_id, name, version), FOREIGN KEY(run_id) REFERENCES runs(run_id)
 );
 CREATE TABLE IF NOT EXISTS events (
     event_id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL,
     trace_id TEXT NOT NULL, kind TEXT NOT NULL, actor TEXT NOT NULL,
     payload_json TEXT NOT NULL, created_at TEXT NOT NULL,
+    prev_hash TEXT NOT NULL DEFAULT '', event_hash TEXT NOT NULL DEFAULT '',
     FOREIGN KEY(run_id) REFERENCES runs(run_id)
 );
 CREATE TABLE IF NOT EXISTS tool_calls (
@@ -94,6 +97,12 @@ _MIGRATIONS: dict[int, list[str]] = {
     4: [
         "ALTER TABLE rsi_experiments ADD COLUMN operators_json TEXT NOT NULL DEFAULT '[]'",
     ],
+    5: [
+        "ALTER TABLE events ADD COLUMN prev_hash TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE events ADD COLUMN event_hash TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE artifacts ADD COLUMN content_sha256 TEXT NOT NULL DEFAULT ''",
+        "CREATE INDEX IF NOT EXISTS idx_events_run_chain ON events(run_id, event_id)",
+    ],
 }
 
 
@@ -125,6 +134,16 @@ class Repository:
                         if "duplicate column name" not in str(exc).lower():
                             raise
                 version = target
+        # Backfill artifact digests on databases upgraded from v4. Event hashes
+        # are intentionally NOT backfilled: old events cannot be retroactively
+        # proven unmodified, so verify_run reports them as LEGACY_UNCHAINED.
+        if version >= 5:
+            for row in self.conn.execute("SELECT run_id,name,version,content_json FROM artifacts WHERE content_sha256=''"):
+                digest = canonical_sha256(row["content_json"])
+                self.conn.execute(
+                    "UPDATE artifacts SET content_sha256=? WHERE run_id=? AND name=? AND version=?",
+                    (digest, row["run_id"], row["name"], row["version"]),
+                )
         self.conn.execute("INSERT OR REPLACE INTO metadata(key,value) VALUES('schema_version',?)", (str(max(version, SCHEMA_VERSION)),))
         self.conn.commit()
 
@@ -172,12 +191,16 @@ class Repository:
     # ------------------------------------------------------------- artifacts
     def save_artifact(self, run_id: str, name: str, content: Any, trace_id: str) -> int:
         version = self.conn.execute("SELECT COALESCE(MAX(version),0)+1 FROM artifacts WHERE run_id=? AND name=?", (run_id, name)).fetchone()[0]
+        content_json = json.dumps(redact(content), ensure_ascii=False)
+        digest = canonical_sha256(content_json)
         self.conn.execute(
-            "INSERT INTO artifacts(run_id,name,version,content_json,created_at) VALUES(?,?,?,?,?)",
-            (run_id, name, version, json.dumps(redact(content), ensure_ascii=False), utc_now()),
+            "INSERT INTO artifacts(run_id,name,version,content_json,created_at,content_sha256) VALUES(?,?,?,?,?,?)",
+            (run_id, name, version, content_json, utc_now(), digest),
         )
         self.conn.commit()
-        self.event(run_id, trace_id, "artifact_saved", "orchestrator", {"name": name, "version": version})
+        # The digest travels inside the chained event, so the chain also detects
+        # silent replacement of an artifact's content.
+        self.event(run_id, trace_id, "artifact_saved", "orchestrator", {"name": name, "version": version, "sha256": digest})
         return version
 
     def artifact(self, run_id: str, name: str) -> Any:
@@ -200,11 +223,32 @@ class Repository:
 
     # ---------------------------------------------------------------- events
     def event(self, run_id: str, trace_id: str, kind: str, actor: str, payload: Any) -> None:
+        prev = self.conn.execute(
+            "SELECT event_hash FROM events WHERE run_id=? ORDER BY event_id DESC LIMIT 1", (run_id,)
+        ).fetchone()
+        prev_hash = (prev[0] if prev and prev[0] else genesis_hash(run_id))
+        payload_json = json.dumps(redact(payload), ensure_ascii=False)
+        created_at = utc_now()
+        digest = event_digest(prev_hash, run_id, trace_id, kind, actor, payload_json, created_at)
         self.conn.execute(
-            "INSERT INTO events(run_id,trace_id,kind,actor,payload_json,created_at) VALUES(?,?,?,?,?,?)",
-            (run_id, trace_id, kind, actor, json.dumps(redact(payload), ensure_ascii=False), utc_now()),
+            "INSERT INTO events(run_id,trace_id,kind,actor,payload_json,created_at,prev_hash,event_hash) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (run_id, trace_id, kind, actor, payload_json, created_at, prev_hash, digest),
         )
         self.conn.commit()
+
+    def raw_events(self, run_id: str) -> list[dict[str, Any]]:
+        """Event rows with the exact stored payload_json string used for hashing."""
+        return [dict(row) for row in self.conn.execute(
+            "SELECT * FROM events WHERE run_id=? ORDER BY event_id", (run_id,)
+        ).fetchall()]
+
+    def raw_artifacts(self, run_id: str) -> list[dict[str, Any]]:
+        """Artifact rows with their exact stored JSON and recorded SHA-256."""
+        return [dict(row) for row in self.conn.execute(
+            "SELECT run_id,name,version,content_json,created_at,content_sha256 "
+            "FROM artifacts WHERE run_id=? ORDER BY name,version", (run_id,)
+        ).fetchall()]
 
     def events(self, run_id: str) -> list[dict[str, Any]]:
         rows = self.conn.execute("SELECT * FROM events WHERE run_id=? ORDER BY event_id", (run_id,)).fetchall()
